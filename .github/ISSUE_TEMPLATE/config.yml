@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability
+    about: Report a security vulnerability responsibly. Do not create a public issue.
+    url: https://github.com/tacacs-ng-ui/tacacs-ng-ui/security/advisories/new
+  - name: Questions & Discussions
+    about: Ask questions, share ideas, or discuss general topics about TACACS-NG-UI.
+    url: https://github.com/tacacs-ng-ui/tacacs-ng-ui/discussions
+  - name: Community Support
+    about: Join our Telegram group or Reddit community for peer support.
+    url: https://t.me/+v1eAXg-BhotlODY1

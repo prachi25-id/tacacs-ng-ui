@@ -1,0 +1,2113 @@
+import uuid
+from datetime import datetime, timezone
+from ipaddress import ip_network
+from typing import Literal
+
+import sqlalchemy as sa
+from pydantic import EmailStr, field_validator
+from sqlalchemy import UniqueConstraint
+from sqlmodel import Column, Field, Relationship, SQLModel
+
+from app.core.config import settings
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class TimestampModel(SQLModel):
+    created_at: datetime = Field(default_factory=_utc_now, nullable=False)
+    updated_at: datetime = Field(
+        default_factory=_utc_now,
+        sa_column_kwargs={"onupdate": _utc_now},
+    )
+
+
+# Shared properties
+class UserBase(SQLModel):
+    email: EmailStr = Field(unique=True, index=True, max_length=255)
+    is_active: bool = True
+    is_superuser: bool = False
+    full_name: str | None = Field(default=None, max_length=255)
+
+
+# Properties to receive via API on creation
+class UserCreate(UserBase):
+    password: str = Field(min_length=8, max_length=40)
+    password_login_disabled: bool = False
+
+
+class UserRegister(SQLModel):
+    email: EmailStr = Field(max_length=255)
+    password: str = Field(min_length=8, max_length=40)
+    full_name: str | None = Field(default=None, max_length=255)
+
+
+# Properties to receive via API on update, all are optional
+class UserUpdate(UserBase):
+    email: EmailStr | None = Field(default=None, max_length=255)  # type: ignore
+    password: str | None = Field(default=None, min_length=8, max_length=40)
+    password_login_disabled: bool | None = Field(default=None)
+
+
+class UserUpdateMe(SQLModel):
+    full_name: str | None = Field(default=None, max_length=255)
+    password_login_disabled: bool | None = Field(default=None)
+
+
+class UpdatePassword(SQLModel):
+    current_password: str = Field(min_length=8, max_length=40)
+    new_password: str = Field(min_length=8, max_length=40)
+
+
+# Database model, database table inferred from class name
+class User(UserBase, TimestampModel, table=True):
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    hashed_password: str
+    google_id: str | None = Field(default=None, index=True, unique=True)
+    keycloak_id: str | None = Field(default=None, index=True, unique=True)
+    microsoft_id: str | None = Field(default=None, index=True, unique=True)
+    password_login_disabled: bool = Field(default=False)
+    items: list["Item"] = Relationship(back_populates="owner", cascade_delete=True)
+    webauthn_credentials: list["WebAuthnCredential"] = Relationship(
+        back_populates="user",
+        cascade_delete=True,
+        sa_relationship_kwargs={"lazy": "selectin"},
+    )
+
+    @property
+    def login_methods(self) -> list[str]:
+        methods = []
+        if not self.password_login_disabled:
+            methods.append("Password")
+        if self.google_id:
+            methods.append("Google")
+        if self.keycloak_id:
+            methods.append("Keycloak")
+        if self.microsoft_id:
+            methods.append("Microsoft")
+        if self.webauthn_credentials:
+            methods.append("Passkeys")
+        return methods
+
+
+# Properties to return via API, id is always required
+class UserPublic(UserBase):
+    id: uuid.UUID
+    created_at: datetime
+    updated_at: datetime
+    password_login_disabled: bool
+    login_methods: list[str] = Field(default_factory=list)
+
+
+class UsersPublic(SQLModel):
+    data: list[UserPublic]
+    count: int
+
+
+# Shared properties
+class ItemBase(SQLModel):
+    title: str = Field(min_length=1, max_length=255)
+    description: str | None = Field(default=None, max_length=255)
+
+
+# Properties to receive on item creation
+class ItemCreate(ItemBase):
+    pass
+
+
+# Properties to receive on item update
+class ItemUpdate(ItemBase):
+    title: str | None = Field(default=None, min_length=1, max_length=255)  # type: ignore
+
+
+# Database model, database table inferred from class name
+class Item(ItemBase, TimestampModel, table=True):
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    owner_id: uuid.UUID = Field(
+        foreign_key="user.id", nullable=False, ondelete="CASCADE"
+    )
+    owner: User | None = Relationship(back_populates="items")
+
+
+# Properties to return via API, id is always required
+class ItemPublic(ItemBase):
+    id: uuid.UUID
+    owner_id: uuid.UUID
+    created_at: datetime
+    updated_at: datetime
+
+
+class ItemsPublic(SQLModel):
+    data: list[ItemPublic]
+    count: int
+
+
+# Generic message
+class Message(SQLModel):
+    message: str
+
+
+# JSON payload containing access token
+class Token(SQLModel):
+    access_token: str
+    token_type: str = "bearer"
+
+
+# Contents of JWT token
+class TokenPayload(SQLModel):
+    sub: str | None = None
+
+
+class NewPassword(SQLModel):
+    token: str
+    new_password: str = Field(min_length=8, max_length=40)
+
+
+# --- TACACS+ Configuration Tables ---
+
+
+class TacacsNgSettingBase(SQLModel):
+    ipv4_enabled: bool = Field(default=True)
+    ipv4_address: str = Field(default="0.0.0.0")
+    ipv4_port: int = Field(default=49)
+    ipv6_enabled: bool = Field(default=False)
+    ipv6_address: str = Field(default="::")
+    ipv6_port: int = Field(default=49)
+    instances_min: int = Field(default=1)
+    instances_max: int = Field(default=10)
+    background: str = Field(default="no")
+    access_logfile_destination: str = Field(
+        default=settings.TACACS_LOG_DIRECTORY + "%Y/%m/access-%Y-%m-%d.log"
+    )
+    authentication_logfile_destination: str = Field(
+        default=settings.TACACS_LOG_DIRECTORY + "%Y/%m/authentication-%Y-%m-%d.log"
+    )
+    authorization_logfile_destination: str = Field(
+        default=settings.TACACS_LOG_DIRECTORY + "%Y/%m/authorization-%Y-%m-%d.log"
+    )
+    accounting_logfile_destination: str = Field(
+        default=settings.TACACS_LOG_DIRECTORY + "%Y/%m/accounting-%Y-%m-%d.log"
+    )
+    login_backend: str = Field(default="mavis")
+    user_backend: str = Field(default="mavis")
+    pap_backend: str = Field(default="mavis")
+    timezone: str = Field(default="UTC")
+
+
+class TacacsNgSettingCreate(TacacsNgSettingBase):
+    pass
+
+
+class TacacsNgSettingUpdate(TacacsNgSettingBase):
+    pass
+
+
+# Database model, database table inferred from class name
+class TacacsNgSetting(TacacsNgSettingBase, TimestampModel, table=True):
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+
+
+# Properties to return via API, id is always required
+class TacacsNgSettingPublic(TacacsNgSettingBase):
+    id: uuid.UUID
+    created_at: datetime
+    updated_at: datetime
+
+
+class TacacsNgSettingsPublic(SQLModel):
+    data: list[TacacsNgSettingPublic]
+    count: int
+
+
+class MavisBase(SQLModel):
+    mavis_key: str = Field(index=True, unique=True, max_length=255)
+    mavis_value: str = Field(max_length=255)
+
+
+class MavisCreate(MavisBase):
+    pass
+
+
+class MavisUpdate(MavisBase):
+    pass
+
+
+# Database model, database table inferred from class name
+class Mavis(MavisBase, TimestampModel, table=True):
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+
+
+# Properties to return via API, id is always required
+class MavisPublic(MavisBase):
+    id: uuid.UUID
+    created_at: datetime
+    updated_at: datetime
+
+
+class MavisesPublic(SQLModel):
+    data: list[MavisPublic]
+    count: int
+
+
+class MavisPreviewPublic(SQLModel):
+    data: str | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+class HostBase(SQLModel):
+    name: str = Field(index=True, unique=True, max_length=255)
+    ipv4_address: str | None = None
+    ipv6_address: str | None = None
+    secret_key: str = Field(max_length=255)
+    welcome_banner: str | None = None
+    reject_banner: str | None = None
+    motd_banner: str | None = None
+    failed_authentication_banner: str | None = None
+    parent: str | None = None
+    generate_config: bool = Field(default=True)
+    description: str | None = None
+
+
+class HostCreate(HostBase):
+    pass
+
+
+class HostUpdate(HostBase):
+    pass
+
+
+# Database model, database table inferred from class name
+class Host(HostBase, TimestampModel, table=True):
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+
+
+# Properties to return via API, id is always required
+class HostPublic(HostBase):
+    id: uuid.UUID
+    created_at: datetime
+    updated_at: datetime
+
+
+class HostsPublic(SQLModel):
+    data: list[HostPublic]
+    count: int
+
+
+class TacacsGroupBase(SQLModel):
+    group_name: str = Field(index=True, unique=True, max_length=255)
+    generate_config: bool = Field(default=True)
+    description: str | None = None
+
+
+class TacacsGroupCreate(TacacsGroupBase):
+    pass
+
+
+class TacacsGroupUpdate(TacacsGroupBase):
+    pass
+
+
+# Database model, database table inferred from class name
+class TacacsGroup(TacacsGroupBase, TimestampModel, table=True):
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+
+
+# Properties to return via API, id is always required
+class TacacsGroupPublic(TacacsGroupBase):
+    id: uuid.UUID
+    created_at: datetime
+    updated_at: datetime
+
+
+class TacacsGroupsPublic(SQLModel):
+    data: list[TacacsGroupPublic]
+    count: int
+
+
+# -- Tacacs User Table ---
+class TacacsUserBase(SQLModel):
+    username: str = Field(index=True, unique=True, max_length=255)
+    password_type: str = Field(index=True, max_length=255)
+    member: str = Field(index=True, max_length=255)
+    generate_config: bool = Field(default=True)
+    description: str | None = None
+    password: str | None = None
+
+
+class TacacsUserCreate(TacacsUserBase):
+    password: str | None = Field(default=None, max_length=255)
+
+
+class TacacsUserUpdate(SQLModel):
+    username: str | None = Field(default=None, max_length=255)
+    password_type: str | None = Field(default=None, max_length=255)
+    member: str | None = Field(default=None, max_length=255)
+    description: str | None = None
+    generate_config: bool | None = Field(default=None)
+    password: str | None = Field(default=None, max_length=255)
+
+
+# Database model, database table inferred from class name
+class TacacsUser(TacacsUserBase, TimestampModel, table=True):
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    password: str | None = Field(default=None, max_length=255)
+
+
+# Properties to return via API — password is explicitly excluded
+class TacacsUserPublic(SQLModel):
+    id: uuid.UUID
+    username: str
+    password_type: str
+    member: str
+    generate_config: bool = True
+    description: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class TacacsUsersPublic(SQLModel):
+    data: list[TacacsUserPublic]
+    count: int
+
+
+# -- TacacsService Table ---
+class TacacsServiceBase(SQLModel):
+    name: str = Field(index=True, unique=True, max_length=255)
+    generate_config: bool = Field(default=True)
+    description: str | None = None
+
+
+class TacacsServiceCreate(TacacsServiceBase):
+    pass
+
+
+class TacacsServiceUpdate(TacacsServiceBase):
+    pass
+
+
+# Database model, database table inferred from class name
+class TacacsService(TacacsServiceBase, TimestampModel, table=True):
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+
+
+# Properties to return via API, id is always required
+class TacacsServicePublic(TacacsServiceBase):
+    id: uuid.UUID
+    created_at: datetime
+    updated_at: datetime
+
+
+class TacacsServicesPublic(SQLModel):
+    data: list[TacacsServicePublic]
+    count: int
+
+
+# -- Begin Profile and Profile Script Tables --
+# -- Profile Table ---
+class ProfileBase(SQLModel):
+    name: str = Field(index=True, unique=True, max_length=255)
+    action: str = Field(index=True, max_length=255)
+    generate_config: bool = Field(default=True)
+    description: str | None = None
+
+
+class ProfileCreate(ProfileBase):
+    pass
+
+
+class ProfileUpdate(ProfileBase):
+    pass
+
+
+# Database model, database table inferred from class name
+class Profile(ProfileBase, TimestampModel, table=True):
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    profile_scripts: list["ProfileScript"] = Relationship(
+        back_populates="profile", cascade_delete=True
+    )
+
+
+# Properties to return via API, id is always required
+class ProfilePreviewPublic(SQLModel):
+    data: str | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+class ProfilePublic(ProfileBase):
+    id: uuid.UUID
+    created_at: datetime
+    updated_at: datetime
+
+
+class ProfilesPublic(SQLModel):
+    data: list[ProfilePublic]
+    count: int
+
+
+# -- Profile Script  Table ---
+class ProfileScriptBase(SQLModel):
+    condition: str = Field(index=True, max_length=255)
+    key: str = Field(index=True, max_length=255)
+    value: str = Field(index=True, max_length=255)
+    action: str = Field(index=True, max_length=255)
+    description: str | None = None
+    profile_id: uuid.UUID | None = None
+
+
+class ProfileScriptCreate(ProfileScriptBase):
+    pass
+
+
+class ProfileScriptUpdate(ProfileScriptBase):
+    pass
+
+
+# Database model, database table inferred from class name
+class ProfileScript(ProfileScriptBase, TimestampModel, table=True):
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    profile_id: uuid.UUID = Field(
+        foreign_key="profile.id", nullable=False, ondelete="CASCADE"
+    )
+    profile: Profile | None = Relationship(back_populates="profile_scripts")
+
+    profile_script_sets: list["ProfileScriptSet"] = Relationship(
+        back_populates="profile_script",
+        cascade_delete=True,
+    )
+
+
+# Properties to return via API, id is always required
+class ProfileScriptPublic(ProfileScriptBase):
+    id: uuid.UUID
+    profile_id: uuid.UUID
+    profile_name: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class ProfileScriptsPublic(SQLModel):
+    data: list[ProfileScriptPublic]
+    count: int
+
+
+# -- Profile Script Set Table ---
+class ProfileScriptSetBase(SQLModel):
+    key: str = Field(index=True, max_length=255)
+    value: str
+    description: str | None = None
+    profilescript_id: uuid.UUID
+
+
+class ProfileScriptSetCreate(ProfileScriptSetBase):
+    pass
+
+
+class ProfileScriptSetUpdate(ProfileScriptSetBase):
+    pass
+
+
+# Database model, database table inferred from class name
+class ProfileScriptSet(ProfileScriptSetBase, TimestampModel, table=True):
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    profilescript_id: uuid.UUID = Field(
+        foreign_key="profilescript.id",
+        nullable=False,
+        ondelete="CASCADE",
+    )
+    profile_script: "ProfileScript" = Relationship(back_populates="profile_script_sets")
+
+
+# Properties to return via API, id is always required
+class ProfileScriptSetPublic(ProfileScriptSetBase):
+    id: uuid.UUID
+    profile_id: uuid.UUID | None = None
+    profile_name: str | None = None
+    profilescript_block: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class ProfileScriptSetsPublic(SQLModel):
+    data: list[ProfileScriptSetPublic]
+    count: int
+
+
+# -- End Profile and Profile Script Tables --
+
+
+# -- Begin Ruleset Table --
+# -- Ruleset Table ---
+class RulesetBase(SQLModel):
+    name: str = Field(index=True, unique=True, max_length=255)
+    enabled: str = Field(default="yes")
+    action: str = Field(index=True, max_length=255)
+    generate_config: bool = Field(default=True)
+    description: str | None = None
+
+
+class RulesetCreate(RulesetBase):
+    pass
+
+
+class RulesetUpdate(RulesetBase):
+    pass
+
+
+# Database model, database table inferred from class name
+class Ruleset(RulesetBase, TimestampModel, table=True):
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    ruleset_scripts: list["RulesetScript"] = Relationship(
+        back_populates="ruleset", cascade_delete=True
+    )
+
+
+# Properties to return via API, id is always required
+class RulesetPreviewPublic(SQLModel):
+    data: str | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+class RulesetPublic(RulesetBase):
+    id: uuid.UUID
+    created_at: datetime
+    updated_at: datetime
+
+
+class RulesetsPublic(SQLModel):
+    data: list[RulesetPublic]
+    count: int
+
+
+# -- Ruleset Script  Table ---
+class RulesetScriptBase(SQLModel):
+    condition: str = Field(index=True, max_length=255)
+    key: str = Field(index=True, max_length=255)
+    value: str = Field(index=True, max_length=255)
+    action: str = Field(index=True, max_length=255)
+    description: str | None = None
+    ruleset_id: uuid.UUID = Field(nullable=False)
+
+
+class RulesetScriptCreate(RulesetScriptBase):
+    pass
+
+
+class RulesetScriptUpdate(RulesetScriptBase):
+    pass
+
+
+# Database model, database table inferred from class name
+class RulesetScript(RulesetScriptBase, TimestampModel, table=True):
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    ruleset_id: uuid.UUID = Field(
+        foreign_key="ruleset.id", nullable=False, ondelete="CASCADE"
+    )
+    ruleset: Ruleset | None = Relationship(back_populates="ruleset_scripts")
+
+    ruleset_script_sets: list["RulesetScriptSet"] = Relationship(
+        back_populates="ruleset_script", cascade_delete=True
+    )
+
+
+# Properties to return via API, id is always required
+class RulesetScriptPublic(RulesetScriptBase):
+    id: uuid.UUID
+    ruleset_name: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class RulesetScriptsPublic(SQLModel):
+    data: list[RulesetScriptPublic]
+    count: int
+
+
+# -- Ruleset Script Set  Table ---
+class RulesetScriptSetBase(SQLModel):
+    key: str = Field(index=True, max_length=255)
+    value: str = Field(index=True, max_length=255)
+    description: str | None = None
+    rulesetscript_id: uuid.UUID
+
+
+class RulesetScriptSetCreate(RulesetScriptSetBase):
+    pass
+
+
+class RulesetScriptSetUpdate(RulesetScriptSetBase):
+    pass
+
+
+# Database model, database table inferred from class name
+class RulesetScriptSet(RulesetScriptSetBase, TimestampModel, table=True):
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    rulesetscript_id: uuid.UUID = Field(
+        foreign_key="rulesetscript.id",
+        nullable=False,
+        ondelete="CASCADE",
+    )
+    ruleset_script: RulesetScript | None = Relationship(
+        back_populates="ruleset_script_sets"
+    )
+
+
+# Properties to return via API, id is always required
+class RulesetScriptSetPublic(RulesetScriptSetBase):
+    id: uuid.UUID
+    ruleset_id: uuid.UUID | None = None
+    ruleset_name: str | None = None
+    rulesetscript_block: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class RulesetScriptSetsPublic(SQLModel):
+    data: list[RulesetScriptSetPublic]
+    count: int
+
+
+# --- End of TACACS+ Configuration Tables ---
+
+
+# -- Tacacs Config File Table ---
+class TacacsConfigBase(SQLModel):
+    filename: str = Field(index=True, unique=True, max_length=255)
+    description: str | None = None
+
+
+class TacacsConfigCreate(TacacsConfigBase):
+    filename: str = Field(index=True, unique=True, max_length=30)
+
+
+class TacacsConfigUpdate(TacacsConfigBase):
+    filename: str | None = Field(default=None, max_length=255)
+    description: str | None = Field(default=None)
+    data: str | None = Field(default=None)
+    active: bool | None = Field(default=None)
+
+
+# Database model, database table inferred from class name
+class TacacsConfig(TacacsConfigBase, TimestampModel, table=True):
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    active: bool = Field(default=False)
+
+
+# Properties to return via API, id is always required
+class TacacsConfigPreviewPublic(SQLModel):
+    created_at: datetime
+    data: str | None = None
+    updated_at: datetime
+
+
+class TacacsConfigPublic(TacacsConfigBase):
+    id: uuid.UUID
+    active: bool
+    created_at: datetime
+    updated_at: datetime
+    data: str | None = None
+
+
+class TacacsConfigsPublic(SQLModel):
+    data: list[TacacsConfigPublic]
+    count: int
+
+
+# -- Tacacs Log File Table ---
+class TacacsLogBase(SQLModel):
+    filename: str = Field(index=True, max_length=255)
+    filepath: str = Field(index=True, max_length=1024)
+    created_at: datetime = Field(default_factory=_utc_now)
+
+
+class TacacsLogCreate(TacacsLogBase):
+    pass
+
+
+class TacacsLogUpdate(TacacsLogBase):
+    pass
+
+
+# Database model, database table inferred from class name
+class TacacsLog(TacacsLogBase, table=True):
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    updated_at: datetime = Field(
+        default_factory=_utc_now, sa_column_kwargs={"onupdate": _utc_now}
+    )
+
+
+# Properties to return via API, id is always required
+class TacacsLogPublic(TacacsLogBase):
+    id: uuid.UUID
+    updated_at: datetime
+    data: str | None = None
+
+
+class TacacsLogsPublic(SQLModel):
+    data: list[TacacsLogPublic]
+    count: int
+
+
+class TacacsLogEvent(SQLModel):
+    timestamp: str
+    log_type: str  # "authentication" | "authorization" | "accounting"
+    username: str
+    nas_ip: str
+    client_ip: str
+    result: str  # "success" | "failed" | "permit" | "deny" | "start" | "stop"
+    priv: str | None = None  # TACACS privilege level, e.g. 7 or 15
+    message: str
+    command: str | None = (
+        None  # extracted command/service from authorization/accounting messages
+    )
+    port: str | None = None  # tty/port (e.g. vty14, tty0)
+    session_id: str | None = (
+        None  # logical session grouping key (username+nas_ip+client_ip+port)
+    )
+
+
+class TacacsLogEventsPublic(SQLModel):
+    data: list[TacacsLogEvent]
+    count: int
+
+
+class TacacsLogTypeSummary(SQLModel):
+    success: int = 0
+    failed: int = 0
+    permit: int = 0
+    deny: int = 0
+    start: int = 0
+    stop: int = 0
+    total: int = 0
+
+
+class TacacsLogDailySummary(SQLModel):
+    date: str
+    authentication: TacacsLogTypeSummary
+    authorization: TacacsLogTypeSummary
+    accounting: TacacsLogTypeSummary
+
+
+class TacacsLogLatestDate(SQLModel):
+    date: str
+
+
+# -- Tacacs Custom Section Table ---
+class ConfigurationOptionBase(SQLModel):
+    name: str = Field(index=True, unique=True, max_length=255)
+    config_option: str
+    description: str | None = None
+
+
+class ConfigurationOptionCreate(ConfigurationOptionBase):
+    pass
+
+
+class ConfigurationOptionUpdate(ConfigurationOptionBase):
+    pass
+
+
+# Database model, database table inferred from class name
+class ConfigurationOption(ConfigurationOptionBase, TimestampModel, table=True):
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+
+
+# Properties to return via API, id is always required
+
+
+class ConfigurationOptionPublic(ConfigurationOptionBase):
+    id: uuid.UUID
+    created_at: datetime
+    updated_at: datetime
+
+
+class ConfigurationOptionsPublic(SQLModel):
+    data: list[ConfigurationOptionPublic]
+    count: int
+
+
+# -- Authentication Statistics Table ---
+class AuthenticationStatisticsBase(SQLModel):
+    node_name: str = Field(default="primary", index=True, max_length=255)
+    username: str = Field(index=True, max_length=255)
+    nas_ip: str = Field(index=True, max_length=1024)
+    user_source_ip: str = Field(index=True, max_length=1024)
+    success_count: int = Field(default=0)
+    fail_count: int = Field(default=0)
+    log_date: datetime = Field(default_factory=_utc_now)
+
+
+class AuthenticationStatisticsCreate(AuthenticationStatisticsBase):
+    pass
+
+
+class AuthenticationStatisticsUpdate(AuthenticationStatisticsBase):
+    pass
+
+
+# Database model, database table inferred from class name
+class AuthenticationStatistics(
+    AuthenticationStatisticsBase, TimestampModel, table=True
+):
+    __table_args__ = (
+        UniqueConstraint(
+            "username",
+            "nas_ip",
+            "user_source_ip",
+            "log_date",
+            "node_name",
+            name="uq_authenticationstatistics_username_nas_ip_src_ip_log_date_nod",
+        ),
+    )
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+
+
+# Properties to return via API, id is always required
+class AuthenticationStatisticPublic(AuthenticationStatisticsBase):
+    id: uuid.UUID
+    updated_at: datetime
+
+
+class AuthenticationStatisticsPublic(SQLModel):
+    data: list[AuthenticationStatisticPublic]
+    count: int
+
+
+# -- Authrorization Statistics Table ---
+class AuthorizationStatisticsBase(SQLModel):
+    node_name: str = Field(default="primary", index=True, max_length=255)
+    username: str = Field(index=True, max_length=255)
+    nas_ip: str = Field(index=True, max_length=1024)
+    user_source_ip: str = Field(index=True, max_length=1024)
+    permit_count: int = Field(default=0)
+    deny_count: int = Field(default=0)
+    log_date: datetime = Field(default_factory=_utc_now)
+
+
+class AuthorizationStatisticsCreate(AuthorizationStatisticsBase):
+    pass
+
+
+class AuthorizationStatisticsUpdate(AuthorizationStatisticsBase):
+    pass
+
+
+# Database model, database table inferred from class name
+class AuthorizationStatistics(AuthorizationStatisticsBase, TimestampModel, table=True):
+    __table_args__ = (
+        UniqueConstraint(
+            "username",
+            "nas_ip",
+            "user_source_ip",
+            "log_date",
+            "node_name",
+            name="uq_authorizationstatistics_username_nas_ip_src_ip_log_date_node",
+        ),
+    )
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+
+
+# Properties to return via API, id is always required
+class AuthorizationStatisticPublic(AuthorizationStatisticsBase):
+    id: uuid.UUID
+    updated_at: datetime
+
+
+class AuthorizationStatisticsPublic(SQLModel):
+    data: list[AuthorizationStatisticPublic]
+    count: int
+
+
+# --- Accounting Statistics Table ---
+class AccountingStatisticsBase(SQLModel):
+    node_name: str = Field(default="primary", index=True, max_length=255)
+    username: str = Field(index=True, max_length=255)
+    nas_ip: str = Field(index=True, max_length=1024)
+    user_source_ip: str = Field(index=True, max_length=1024)
+    start_count: int = Field(default=0)
+    stop_count: int = Field(default=0)
+    log_date: datetime = Field(default_factory=_utc_now)
+
+
+class AccountingStatisticsCreate(AccountingStatisticsBase):
+    pass
+
+
+class AccountingStatisticsUpdate(AccountingStatisticsBase):
+    pass
+
+
+# Database model, database table inferred from class name
+class AccountingStatistics(AccountingStatisticsBase, TimestampModel, table=True):
+    __table_args__ = (
+        UniqueConstraint(
+            "username",
+            "nas_ip",
+            "user_source_ip",
+            "log_date",
+            "node_name",
+            name="uq_accountingstatistics_username_nas_ip_src_ip_log_date_node",
+        ),
+    )
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+
+
+# Properties to return via API, id is always required
+class AccountingStatisticPublic(AccountingStatisticsBase):
+    id: uuid.UUID
+    updated_at: datetime
+
+
+class AccountingStatisticsPublic(SQLModel):
+    data: list[AccountingStatisticPublic]
+    count: int
+
+
+# --- End of Accounting Statistics Table ---
+
+
+class AaaStatisticsTodayPublic(SQLModel):
+    authentication_failed_count_by_user: list[dict] = []
+    authentication_success_count_by_user: list[dict] = []
+    authorization_deny_count_by_user: list[dict] = []
+    authentication_success_count_by_user_source_ip: list[dict] = []
+    last_7_days_authentication_success: list[dict] = []
+    last_7_days_authentication_fail: list[dict] = []
+    last_7_days_authorization_permit: list[dict] = []
+    last_7_days_authorization_deny: list[dict] = []
+    last_7_days_accounting_start: list[dict] = []
+    last_7_days_accounting_stop: list[dict] = []
+    today: str | None = None
+    today_total_authentication_events: int = 0
+    today_list_authentication_details: list[dict] = []
+    today_unique_user_nas_client_combinations: int = 0
+    today_successful_logins: int = 0
+    today_failed_logins: int = 0
+    today_unique_user_source_ip_count: int = 0
+    today_unique_nas_ip_count: int = 0
+
+    today_authentication_failed_count_by_user: list[dict] = []
+    today_authentication_success_count_by_user: list[dict] = []
+    today_authentication_success_count_by_user_source_ip: list[dict] = []
+    today_authentication_success_count_by_nas_ip: list[dict] = []
+
+
+class AaaStatisticsDateRangePublic(SQLModel):
+    authentication_failed_count_by_user: list[dict] = []
+    authentication_success_count_by_user: list[dict] = []
+    authorization_deny_count_by_user: list[dict] = []
+    authentication_success_count_by_user_source_ip: list[dict] = []
+    authentication_success_count_by_nas_ip: list[dict] = []
+    last_range_days_authentication_success: list[dict] = []
+    last_range_days_authentication_fail: list[dict] = []
+    last_range_days_authorization_permit: list[dict] = []
+    last_range_days_authorization_deny: list[dict] = []
+    last_range_days_accounting_start: list[dict] = []
+    last_range_days_accounting_stop: list[dict] = []
+
+
+# --- WebAuthn / Passkey Tables ---
+
+
+class WebAuthnCredential(SQLModel, table=True):
+    __tablename__ = "webauthncredential"
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    user_id: uuid.UUID = Field(
+        foreign_key="user.id", nullable=False, ondelete="CASCADE", index=True
+    )
+    credential_id: bytes = Field(
+        sa_column=Column(sa.LargeBinary, unique=True, index=True, nullable=False)
+    )
+    public_key: bytes = Field(sa_column=Column(sa.LargeBinary, nullable=False))
+    sign_count: int = Field(default=0, nullable=False)
+    name: str | None = Field(default=None, max_length=100)
+    created_at: datetime = Field(default_factory=_utc_now, nullable=False)
+    last_used_at: datetime | None = Field(default=None)
+
+    user: User | None = Relationship(back_populates="webauthn_credentials")
+
+
+class WebAuthnChallenge(SQLModel, table=True):
+    __tablename__ = "webauthchallenge"
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    challenge: bytes = Field(sa_column=Column(sa.LargeBinary, nullable=False))
+    user_id: uuid.UUID | None = Field(default=None, index=True)
+    expires_at: datetime = Field(
+        sa_column=Column(sa.DateTime(timezone=True), nullable=False)
+    )
+    created_at: datetime = Field(default_factory=_utc_now, nullable=False)
+
+
+# WebAuthn API schemas
+class WebAuthnCredentialPublic(SQLModel):
+    id: uuid.UUID
+    credential_id: str  # base64url-encoded
+    name: str | None
+    created_at: datetime
+    last_used_at: datetime | None
+
+
+class WebAuthnCredentialsPublic(SQLModel):
+    data: list[WebAuthnCredentialPublic]
+    count: int
+
+
+class PasskeyRegisterCompleteRequest(SQLModel):
+    credential: dict  # type: ignore[type-arg]
+    name: str | None = Field(default=None, max_length=100)
+
+
+class PasskeyAuthenticateCompleteRequest(SQLModel):
+    credential: dict  # type: ignore[type-arg]
+
+
+# --- Auth Provider Config Table ---
+
+
+class AuthProviderConfig(SQLModel, table=True):
+    __tablename__ = "authproviderconfig"
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    provider: str = Field(unique=True, index=True, max_length=32)
+    enabled: bool = Field(default=False)
+    config_json: str = Field(default="{}")
+    encrypted_secret: str | None = Field(default=None)
+    created_at: datetime = Field(default_factory=_utc_now, nullable=False)
+    updated_at: datetime = Field(
+        default_factory=_utc_now, sa_column_kwargs={"onupdate": _utc_now}
+    )
+
+
+class AuthProviderConfigPublic(SQLModel):
+    provider: str
+    enabled: bool
+    config: dict  # type: ignore[type-arg]
+    secret_is_set: bool
+
+
+class AuthProviderConfigUpdate(SQLModel):
+    enabled: bool | None = None
+    config: dict | None = None  # type: ignore[type-arg]
+    secret: str | None = None
+
+
+# Audit Logging
+
+
+class AuditLogBase(SQLModel):
+    action: str = Field(index=True, max_length=50)
+    entity_type: str = Field(index=True, max_length=100)
+    entity_id: str | None = Field(default=None, max_length=255)
+    description: str | None = Field(default=None, max_length=1024)
+    user_agent: str | None = Field(default=None, max_length=512)
+    old_values: str | None = Field(
+        default=None, sa_column=Column(sa.Text, nullable=True)
+    )
+    new_values: str | None = Field(
+        default=None, sa_column=Column(sa.Text, nullable=True)
+    )
+
+
+class AuditLogCreate(AuditLogBase):
+    pass
+
+
+class AuditLog(AuditLogBase, TimestampModel, table=True):
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    user_id: uuid.UUID | None = Field(default=None, index=True)
+    user_email: str = Field(max_length=255)
+    ip_address: str | None = Field(default=None, max_length=45)
+
+
+class AuditLogPublic(AuditLogBase):
+    id: uuid.UUID
+    user_id: uuid.UUID | None
+    user_email: str
+    ip_address: str | None
+    created_at: datetime
+
+
+class AuditLogsPublic(SQLModel):
+    data: list[AuditLogPublic]
+    count: int
+
+
+# ---------------------------------------------------------------------------
+# Alert Rules
+# ---------------------------------------------------------------------------
+
+
+class AlertRuleBase(SQLModel):
+    name: str = Field(index=True, max_length=255)
+    description: str | None = Field(default=None, max_length=1024)
+    enabled: bool = Field(default=True)
+    log_type: str = Field(max_length=50)  # auth/authz/accounting/all/config
+    condition_field: str = Field(
+        max_length=100
+    )  # username/nas_ip/client_ip/result/command/config_action
+    condition_operator: str = Field(
+        max_length=50
+    )  # gt/lt/eq/contains/new_value/any_change/created/updated/deleted/activated
+    threshold: float | None = Field(default=None)
+    time_window_minutes: int = Field(default=10)
+    severity: str = Field(default="medium", max_length=20)  # low/medium/high/critical
+    cooldown_minutes: int = Field(default=60)
+    is_system: bool = Field(default=False)
+
+
+class AlertRuleCreate(AlertRuleBase):
+    pass
+
+
+class AlertRuleUpdate(SQLModel):
+    name: str | None = None
+    description: str | None = None
+    enabled: bool | None = None
+    log_type: str | None = None
+    condition_field: str | None = None
+    condition_operator: str | None = None
+    threshold: float | None = None
+    time_window_minutes: int | None = None
+    severity: str | None = None
+    cooldown_minutes: int | None = None
+
+
+class AlertRule(AlertRuleBase, TimestampModel, table=True):
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    last_fired_at: datetime | None = Field(default=None)
+    alert_events: list["AlertEvent"] = Relationship(
+        back_populates="alert_rule", cascade_delete=True
+    )
+
+
+class AlertRulePublic(AlertRuleBase):
+    id: uuid.UUID
+    last_fired_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class AlertRulesPublic(SQLModel):
+    data: list[AlertRulePublic]
+    count: int
+
+
+# ---------------------------------------------------------------------------
+# Notification Channels
+# ---------------------------------------------------------------------------
+
+
+class NotificationChannelBase(SQLModel):
+    name: str = Field(index=True, max_length=255)
+    channel_type: str = Field(max_length=50)  # telegram/slack/discord/teams/webhook
+    config_json: str = Field(default="{}")  # JSON: bot_token+chat_id or webhook_url
+    enabled: bool = Field(default=True)
+
+
+class NotificationChannelCreate(NotificationChannelBase):
+    pass
+
+
+class NotificationChannelUpdate(SQLModel):
+    name: str | None = None
+    channel_type: str | None = None
+    config_json: str | None = None
+    enabled: bool | None = None
+
+
+class NotificationChannel(NotificationChannelBase, TimestampModel, table=True):
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    alert_events: list["AlertEvent"] = Relationship(
+        back_populates="notification_channel", cascade_delete=True
+    )
+
+
+class NotificationChannelPublic(NotificationChannelBase):
+    id: uuid.UUID
+    created_at: datetime
+    updated_at: datetime
+
+
+class NotificationChannelsPublic(SQLModel):
+    data: list[NotificationChannelPublic]
+    count: int
+
+
+# ---------------------------------------------------------------------------
+# Alert Events
+# ---------------------------------------------------------------------------
+
+
+class AlertEventBase(SQLModel):
+    triggered_at: datetime = Field(default_factory=_utc_now)
+    payload_snapshot: str | None = Field(
+        default=None, sa_column=Column(sa.Text, nullable=True)
+    )
+    status: str = Field(default="sent", max_length=20)  # sent/failed
+    error_message: str | None = Field(default=None, max_length=1024)
+
+
+class AlertEvent(AlertEventBase, TimestampModel, table=True):
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    rule_id: uuid.UUID = Field(
+        foreign_key="alertrule.id", nullable=False, ondelete="CASCADE", index=True
+    )
+    channel_id: uuid.UUID = Field(
+        foreign_key="notificationchannel.id",
+        nullable=False,
+        ondelete="CASCADE",
+        index=True,
+    )
+    alert_rule: AlertRule | None = Relationship(back_populates="alert_events")
+    notification_channel: NotificationChannel | None = Relationship(
+        back_populates="alert_events"
+    )
+
+
+class AlertEventPublic(AlertEventBase):
+    id: uuid.UUID
+    rule_id: uuid.UUID
+    channel_id: uuid.UUID
+    rule_name: str | None = None
+    channel_name: str | None = None
+    rule_severity: str | None = None
+    created_at: datetime
+
+
+class AlertEventsPublic(SQLModel):
+    data: list[AlertEventPublic]
+    count: int
+
+
+class AlertStatisticsSeverityItem(SQLModel):
+    severity: str
+    count: int
+
+
+class AlertStatisticsRuleItem(SQLModel):
+    rule_name: str
+    count: int
+
+
+class AlertStatistics(SQLModel):
+    total: int
+    sent: int
+    failed: int
+    by_severity: list[AlertStatisticsSeverityItem]
+    by_rule: list[AlertStatisticsRuleItem]
+    last_24h: int
+    last_7d: int
+
+
+# ---------------------------------------------------------------------------
+# Anomaly Detection Results
+# ---------------------------------------------------------------------------
+
+
+class AnomalyDetectionResultBase(SQLModel):
+    subject_type: str = Field(max_length=20)  # "username" | "nas_ip"
+    subject_value: str = Field(max_length=255, index=True)
+    scored_at: datetime = Field(default_factory=_utc_now)
+    anomaly_score: float
+    is_anomaly: bool = Field(default=False)
+    risk_level: str = Field(
+        default="normal", max_length=20
+    )  # normal/low/medium/high/critical
+    feature_snapshot: str | None = Field(
+        default=None, sa_column=Column(sa.Text, nullable=True)
+    )
+
+
+class AnomalyDetectionResult(AnomalyDetectionResultBase, TimestampModel, table=True):
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+
+
+class AnomalyDetectionResultPublic(AnomalyDetectionResultBase):
+    id: uuid.UUID
+    created_at: datetime
+    updated_at: datetime
+
+
+class AnomalyDetectionResultsPublic(SQLModel):
+    data: list[AnomalyDetectionResultPublic]
+    count: int
+    count: int
+
+
+class HaState(SQLModel, table=True):
+    """Singleton row (id=1) tracking confirmed HA sync timestamps."""
+
+    id: int = Field(default=1, primary_key=True)
+    last_push_at: datetime | None = Field(default=None, nullable=True)
+    last_received_at: datetime | None = Field(default=None, nullable=True)
+
+
+# --- Multi-Node HA Config ---
+
+
+class HaConfigBase(SQLModel):
+    node_name: str = Field(default="primary", max_length=100)
+    sync_mode: str = Field(default="auto", max_length=10)
+    scheduler_enabled: bool = Field(default=True)
+    stats_interval_minutes: int = Field(default=30)
+
+
+class HaConfig(HaConfigBase, TimestampModel, table=True):
+    """Singleton row (id=1). Written only on primary; replicated to standbys."""
+
+    id: int = Field(default=1, primary_key=True)
+
+
+class HaConfigUpdate(SQLModel):
+    node_name: str | None = None
+    sync_mode: Literal["auto", "manual"] | None = None
+    scheduler_enabled: bool | None = None
+    stats_interval_minutes: int | None = None
+
+
+class HaConfigPublic(HaConfigBase):
+    id: int
+    updated_at: datetime
+
+
+class HaPeerNodeBase(SQLModel):
+    name: str = Field(max_length=100)
+    url: str = Field(max_length=500)
+    enabled: bool = Field(default=True)
+
+
+class HaPeerNode(HaPeerNodeBase, TimestampModel, table=True):
+    """One row per standby peer. Written only on primary."""
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+
+
+class HaPeerNodeCreate(HaPeerNodeBase):
+    pass
+
+
+class HaPeerNodeUpdate(SQLModel):
+    name: str | None = None
+    url: str | None = None
+    enabled: bool | None = None
+
+
+class HaPeerNodePublic(HaPeerNodeBase):
+    id: uuid.UUID
+    created_at: datetime
+    updated_at: datetime
+
+
+class HaPeerNodesPublic(SQLModel):
+    data: list[HaPeerNodePublic]
+    count: int
+
+
+class HaNodeState(SQLModel, table=True):
+    """Per-peer sync state written only by the primary after each push."""
+
+    peer_id: uuid.UUID = Field(
+        primary_key=True,
+        foreign_key="hapeernode.id",
+        ondelete="CASCADE",
+    )
+    last_push_at: datetime | None = Field(default=None, nullable=True)
+    last_available: bool | None = Field(default=None, nullable=True)
+
+
+# --- API Keys (machine credentials, currently used by the MCP server) ---
+
+
+def _normalize_allowed_ips(value: str | None) -> str | None:
+    """Validate a comma-separated IP/CIDR list, normalizing to canonical form.
+
+    Each entry must parse as an IP address or network (IPv4 or IPv6);
+    ``ip_network(..., strict=False)`` also accepts bare addresses as /32 or
+    /128 networks, so a single parse call covers both forms. Empty input (or
+    input that reduces to no entries) normalizes to None, meaning "no
+    restriction" — matches the pre-migration behavior of every existing key.
+    """
+    if not value:
+        return None
+    entries = []
+    for raw_entry in value.split(","):
+        entry = raw_entry.strip()
+        if not entry:
+            continue
+        try:
+            ip_network(entry, strict=False)
+        except ValueError as e:
+            raise ValueError(
+                f"'{entry}' is not a valid IP address or CIDR network."
+            ) from e
+        entries.append(entry)
+    return ",".join(entries) if entries else None
+
+
+# The complete set of scope strings an API key may carry. `mcp:read` and
+# `mcp:write` are the two access levels (write implies read); `mcp:secrets` is an
+# independent opt-in for unredacted output. Enforced below so a typo fails at key
+# creation instead of silently granting nothing.
+ALLOWED_API_KEY_SCOPES: frozenset[str] = frozenset(
+    {"mcp:read", "mcp:write", "mcp:secrets"}
+)
+
+
+def _normalize_scopes(value: str) -> str:
+    entries: list[str] = []
+    for raw in (value or "").split(","):
+        entry = raw.strip()
+        if not entry:
+            continue
+        if entry not in ALLOWED_API_KEY_SCOPES:
+            raise ValueError(
+                f"'{entry}' is not a valid scope. "
+                f"Valid scopes: {', '.join(sorted(ALLOWED_API_KEY_SCOPES))}."
+            )
+        if entry not in entries:
+            entries.append(entry)
+    if not entries:
+        raise ValueError("At least one scope is required.")
+    return ",".join(entries)
+
+
+class ApiKeyBase(SQLModel):
+    name: str = Field(max_length=255)
+    # Comma-separated scope list, e.g. "mcp:write,mcp:secrets".
+    scopes: str = Field(default="mcp:read", max_length=512)
+    # Comma-separated list of IPv4/IPv6 addresses or CIDR networks this key
+    # may authenticate from. None/empty means "no restriction".
+    allowed_ips: str | None = Field(default=None, max_length=1024)
+    description: str | None = Field(default=None, max_length=1024)
+    expires_at: datetime | None = Field(default=None)
+
+    @field_validator("allowed_ips")
+    @classmethod
+    def _validate_allowed_ips(cls, value: str | None) -> str | None:
+        return _normalize_allowed_ips(value)
+
+
+class ApiKeyCreate(ApiKeyBase):
+    # Defaults to the calling superuser when omitted.
+    user_id: uuid.UUID | None = Field(default=None)
+    # Convenience: when expires_at is not given, it is derived from this.
+    expires_in_days: int | None = Field(default=None)
+
+    # Validated on the create payload rather than on ApiKeyBase: ApiKeyPublic
+    # and the table model also inherit Base, and a stored row carrying a scope
+    # string this build no longer recognises must still be readable and
+    # revocable rather than blowing up response serialization.
+    @field_validator("scopes")
+    @classmethod
+    def _validate_scopes(cls, value: str) -> str:
+        return _normalize_scopes(value)
+
+
+class ApiKeyAllowedIpsUpdate(SQLModel):
+    """Restricted update payload: only the allowlist may be edited post-creation."""
+
+    allowed_ips: str | None = Field(default=None, max_length=1024)
+
+    @field_validator("allowed_ips")
+    @classmethod
+    def _validate_allowed_ips(cls, value: str | None) -> str | None:
+        return _normalize_allowed_ips(value)
+
+
+class ApiKey(ApiKeyBase, TimestampModel, table=True):
+    # Table name is inferred from the class name: "apikey".
+    #
+    # The lifecycle timestamps below use `DateTime(timezone=True)` rather than
+    # the project's usual naive columns. Writing an aware UTC value into a
+    # `timestamp without time zone` column makes psycopg convert it to the
+    # session's local zone and drop the offset, so an expiry read back as UTC
+    # would land hours in the future — an expired key would keep authenticating.
+    # Same approach as WebAuthnChallenge.expires_at.
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    user_id: uuid.UUID = Field(
+        foreign_key="user.id", nullable=False, ondelete="CASCADE", index=True
+    )
+    # Display-only leading fragment of the plaintext key, e.g. "tngk_a1b2c3d4".
+    key_prefix: str = Field(max_length=20, index=True)
+    # Hex HMAC-SHA256 of the plaintext key; the plaintext is never stored.
+    key_hash: str = Field(max_length=64, unique=True, index=True)
+    expires_at: datetime | None = Field(
+        default=None, sa_column=Column(sa.DateTime(timezone=True), nullable=True)
+    )
+    last_used_at: datetime | None = Field(
+        default=None, sa_column=Column(sa.DateTime(timezone=True), nullable=True)
+    )
+    last_used_ip: str | None = Field(default=None, max_length=45)
+    revoked_at: datetime | None = Field(
+        default=None, sa_column=Column(sa.DateTime(timezone=True), nullable=True)
+    )
+    created_by_id: uuid.UUID | None = Field(default=None, index=True)
+
+
+# Deliberately omits key_hash so no route can leak it.
+class ApiKeyPublic(ApiKeyBase):
+    id: uuid.UUID
+    user_id: uuid.UUID
+    key_prefix: str
+    last_used_at: datetime | None
+    revoked_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class ApiKeysPublic(SQLModel):
+    data: list[ApiKeyPublic]
+    count: int
+
+
+class ApiKeyCreated(ApiKeyPublic):
+    """Returned only by the create endpoint — the one time the secret exists."""
+
+    plaintext_key: str
+
+
+# ---------------------------------------------------------------------------
+# Independent RADIUS engine database models
+# Credentials are stored encrypted using app.core.security.encrypt_secret.
+# They must never be exposed through public API schemas or audit records.
+# ---------------------------------------------------------------------------
+
+
+class RadiusLDAPConfig(TimestampModel, table=True):
+    """Independent LDAP connection settings for the RADIUS engine."""
+
+    id: int = Field(default=1, primary_key=True)
+    ldap_url: str = Field(max_length=512)
+    bind_dn: str = Field(max_length=512)
+    encrypted_bind_password: str
+    base_dn: str = Field(max_length=512)
+    user_search_base: str = Field(max_length=512)
+    user_filter: str = Field(default="(uid={username})", max_length=1024)
+    username_attribute: str = Field(default="uid", max_length=255)
+    group_search_base: str = Field(max_length=512)
+    group_filter: str = Field(default="(objectClass=groupOfNames)", max_length=1024)
+    group_member_attribute: str = Field(default="member", max_length=255)
+    group_name_attribute: str = Field(default="cn", max_length=255)
+    use_ssl: bool = Field(default=False, nullable=False)
+    start_tls: bool = Field(default=False, nullable=False)
+    enabled: bool = Field(default=False, nullable=False)
+
+
+class RadiusNasClient(TimestampModel, table=True):
+    """A network access server allowed to send requests to FreeRADIUS."""
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    name: str = Field(index=True, max_length=255)
+    ip_address: str = Field(unique=True, index=True, max_length=45)
+    vendor: str | None = Field(default=None, max_length=100)
+    description: str | None = Field(default=None, max_length=1024)
+    encrypted_secret: str
+    enabled: bool = Field(default=True, nullable=False)
+
+
+class RadiusUser(TimestampModel, table=True):
+    """Local RADIUS account; password is reversibly encrypted for CHAP support."""
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    username: str = Field(unique=True, index=True, max_length=255)
+    encrypted_password: str
+    description: str | None = Field(default=None, max_length=1024)
+    enabled: bool = Field(default=True, nullable=False)
+
+
+class RadiusGroup(TimestampModel, table=True):
+    """A group used to assign RADIUS authentication and reply attributes."""
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    name: str = Field(unique=True, index=True, max_length=255)
+    description: str | None = Field(default=None, max_length=1024)
+    enabled: bool = Field(default=True, nullable=False)
+
+
+class RadiusUserGroup(TimestampModel, table=True):
+    """Membership association between local RADIUS users and groups."""
+
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "group_id",
+            name="uq_radius_user_group_membership",
+        ),
+    )
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    user_id: uuid.UUID = Field(
+        foreign_key="radiususer.id",
+        nullable=False,
+        index=True,
+        ondelete="CASCADE",
+    )
+    group_id: uuid.UUID = Field(
+        foreign_key="radiusgroup.id",
+        nullable=False,
+        index=True,
+        ondelete="CASCADE",
+    )
+
+
+class RadiusCheckAttribute(TimestampModel, table=True):
+    """RADIUS check attributes attached to exactly one user or one group."""
+
+    __table_args__ = (
+        sa.CheckConstraint(
+            "(user_id IS NOT NULL AND group_id IS NULL) OR "
+            "(user_id IS NULL AND group_id IS NOT NULL)",
+            name="ck_radius_check_attribute_single_owner",
+        ),
+    )
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    user_id: uuid.UUID | None = Field(
+        default=None,
+        foreign_key="radiususer.id",
+        index=True,
+        ondelete="CASCADE",
+    )
+    group_id: uuid.UUID | None = Field(
+        default=None,
+        foreign_key="radiusgroup.id",
+        index=True,
+        ondelete="CASCADE",
+    )
+    attribute: str = Field(max_length=255)
+    operator: str = Field(default="==", max_length=2)
+    value: str = Field(sa_column=Column(sa.Text, nullable=False))
+
+
+class RadiusReplyAttribute(TimestampModel, table=True):
+    """RADIUS reply attributes attached to exactly one user or one group."""
+
+    __table_args__ = (
+        sa.CheckConstraint(
+            "(user_id IS NOT NULL AND group_id IS NULL) OR "
+            "(user_id IS NULL AND group_id IS NOT NULL)",
+            name="ck_radius_reply_attribute_single_owner",
+        ),
+    )
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    user_id: uuid.UUID | None = Field(
+        default=None,
+        foreign_key="radiususer.id",
+        index=True,
+        ondelete="CASCADE",
+    )
+    group_id: uuid.UUID | None = Field(
+        default=None,
+        foreign_key="radiusgroup.id",
+        index=True,
+        ondelete="CASCADE",
+    )
+    attribute: str = Field(max_length=255)
+    operator: str = Field(default="=", max_length=2)
+    value: str = Field(sa_column=Column(sa.Text, nullable=False))
+
+
+class RadiusLDAPGroupCheckAttribute(TimestampModel, table=True):
+    """RADIUS check attributes attached to an LDAP group by its full DN."""
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    group_dn: str = Field(max_length=2048, index=True)
+    attribute: str = Field(max_length=255)
+    operator: str = Field(default="==", max_length=2)
+    value: str = Field(sa_column=Column(sa.Text, nullable=False))
+
+
+class RadiusLDAPGroupReplyAttribute(TimestampModel, table=True):
+    """RADIUS reply attributes attached to an LDAP group by its full DN."""
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    group_dn: str = Field(max_length=2048, index=True)
+    attribute: str = Field(max_length=255)
+    operator: str = Field(default="=", max_length=2)
+    value: str = Field(sa_column=Column(sa.Text, nullable=False))
+
+
+# -- RADIUS NAS Client API Schemas --
+
+class RadiusNasClientBase(SQLModel):
+    name: str = Field(max_length=255)
+    ip_address: str = Field(max_length=45)
+    vendor: str | None = Field(default=None, max_length=100)
+    description: str | None = Field(default=None, max_length=1024)
+    enabled: bool = True
+
+
+class RadiusNasClientCreate(RadiusNasClientBase):
+    shared_secret: str = Field(min_length=1, max_length=255)
+
+
+class RadiusNasClientUpdate(SQLModel):
+    name: str | None = Field(default=None, max_length=255)
+    ip_address: str | None = Field(default=None, max_length=45)
+    vendor: str | None = Field(default=None, max_length=100)
+    description: str | None = Field(default=None, max_length=1024)
+    enabled: bool | None = None
+    shared_secret: str | None = Field(default=None, min_length=1, max_length=255)
+
+    @field_validator(
+        "name", "ip_address", "enabled", "shared_secret",
+        mode="before",
+    )
+    @classmethod
+    def reject_null_for_non_nullable_fields(cls, value):
+        if value is None:
+            raise ValueError("This field cannot be null.")
+        return value
+
+
+class RadiusNasClientPublic(SQLModel):
+    id: uuid.UUID
+    name: str
+    ip_address: str
+    vendor: str | None = None
+    description: str | None = None
+    enabled: bool
+    secret_is_set: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class RadiusNasClientsPublic(SQLModel):
+    data: list[RadiusNasClientPublic]
+    count: int
+
+# -- RADIUS Users & Groups Schemas --
+
+class RadiusUserBase(SQLModel):
+    username: str = Field(min_length=1, max_length=255)
+    description: str | None = Field(default=None, max_length=1024)
+    enabled: bool = True
+
+
+class RadiusUserCreate(RadiusUserBase):
+    password: str = Field(min_length=1, max_length=255)
+
+
+class RadiusUserUpdate(SQLModel):
+    username: str | None = Field(default=None, min_length=1, max_length=255)
+    password: str | None = Field(default=None, min_length=1, max_length=255)
+    description: str | None = None
+    enabled: bool | None = None
+
+
+class RadiusUserPublic(RadiusUserBase):
+    id: uuid.UUID
+    password_is_set: bool = True
+    created_at: datetime
+    updated_at: datetime
+
+
+class RadiusUsersPublic(SQLModel):
+    data: list[RadiusUserPublic]
+    count: int
+
+
+class RadiusGroupBase(SQLModel):
+    name: str = Field(min_length=1, max_length=255)
+    description: str | None = Field(default=None, max_length=1024)
+    enabled: bool = True
+
+
+class RadiusGroupCreate(RadiusGroupBase):
+    pass
+
+
+class RadiusGroupUpdate(SQLModel):
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    description: str | None = None
+    enabled: bool | None = None
+
+
+class RadiusGroupPublic(RadiusGroupBase):
+    id: uuid.UUID
+    created_at: datetime
+    updated_at: datetime
+
+
+class RadiusGroupsPublic(SQLModel):
+    data: list[RadiusGroupPublic]
+    count: int
+
+
+class RadiusMembershipCreate(SQLModel):
+    user_id: uuid.UUID
+    group_id: uuid.UUID
+
+
+class RadiusMembershipPublic(SQLModel):
+    id: uuid.UUID
+    user_id: uuid.UUID
+    group_id: uuid.UUID
+    created_at: datetime
+    updated_at: datetime
+
+
+class RadiusMembershipsPublic(SQLModel):
+    data: list[RadiusMembershipPublic]
+    count: int
+
+
+# -- RADIUS Check & Reply Attribute Schemas --
+
+class RadiusAttributeCreate(SQLModel):
+    user_id: uuid.UUID | None = None
+    group_id: uuid.UUID | None = None
+    attribute: str = Field(min_length=1, max_length=255)
+    operator: str = Field(min_length=1, max_length=2)
+    value: str = Field(min_length=1, max_length=1024)
+
+
+class RadiusAttributeUpdate(SQLModel):
+    attribute: str | None = Field(default=None, min_length=1, max_length=255)
+    operator: str | None = Field(default=None, min_length=1, max_length=2)
+    value: str | None = Field(default=None, min_length=1, max_length=1024)
+
+
+class RadiusAttributePublic(SQLModel):
+    id: uuid.UUID
+    user_id: uuid.UUID | None = None
+    group_id: uuid.UUID | None = None
+    attribute: str
+    operator: str
+    value: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class RadiusAttributesPublic(SQLModel):
+    data: list[RadiusAttributePublic]
+    count: int
+
+
+# -- RADIUS LDAP Configuration Schemas --
+
+class RadiusLDAPConfigBase(SQLModel):
+    ldap_url: str = Field(min_length=1, max_length=512)
+    bind_dn: str = Field(min_length=1, max_length=512)
+    base_dn: str = Field(min_length=1, max_length=512)
+    user_search_base: str = Field(min_length=1, max_length=512)
+    user_filter: str = Field(default="(uid={username})", max_length=1024)
+    username_attribute: str = Field(default="uid", max_length=255)
+    group_search_base: str = Field(min_length=1, max_length=512)
+    group_filter: str = Field(default="(objectClass=groupOfNames)", max_length=1024)
+    group_member_attribute: str = Field(default="member", max_length=255)
+    group_name_attribute: str = Field(default="cn", max_length=255)
+    use_ssl: bool = False
+    start_tls: bool = False
+    enabled: bool = False
+
+
+class RadiusLDAPConfigRequest(RadiusLDAPConfigBase):
+    bind_password: str | None = Field(default=None, max_length=2048)
+
+
+class RadiusLDAPConfigPublic(SQLModel):
+    configured: bool
+    ldap_url: str | None = None
+    bind_dn: str | None = None
+    base_dn: str | None = None
+    user_search_base: str | None = None
+    user_filter: str | None = None
+    username_attribute: str | None = None
+    group_search_base: str | None = None
+    group_filter: str | None = None
+    group_member_attribute: str | None = None
+    group_name_attribute: str | None = None
+    use_ssl: bool = False
+    start_tls: bool = False
+    enabled: bool = False
+    password_is_set: bool = False
+
+
+# -- RADIUS Server Settings --
+
+class RadiusServerSettingBase(SQLModel):
+    auth_port: int = Field(default=1812)
+    acct_port: int = Field(default=1813)
+    auth_methods: str = Field(default="PAP,CHAP,MS-CHAPv2")
+    interim_interval: int = Field(default=600)
+    max_requests: int = Field(default=1024)
+    log_auth: bool = Field(default=True)
+    log_auth_badpass: bool = Field(default=True)
+    log_auth_goodpass: bool = Field(default=True)
+    log_level: str = Field(default="info")
+
+
+class RadiusServerSettingCreate(RadiusServerSettingBase):
+    pass
+
+
+class RadiusServerSettingUpdate(SQLModel):
+    auth_port: int | None = None
+    acct_port: int | None = None
+    auth_methods: str | None = None
+    interim_interval: int | None = None
+    max_requests: int | None = None
+    log_auth: bool | None = None
+    log_auth_badpass: bool | None = None
+    log_auth_goodpass: bool | None = None
+    log_level: str | None = None
+
+
+class RadiusServerSetting(RadiusServerSettingBase, TimestampModel, table=True):
+    id: int = Field(default=1, primary_key=True)
+
+
+class RadiusServerSettingPublic(RadiusServerSettingBase):
+    id: int
+    created_at: datetime
+    updated_at: datetime
+
+
+# -- RADIUS Authentication Events --
+
+class RadiusAuthEventBase(SQLModel):
+    timestamp: datetime = Field(default_factory=_utc_now)
+    username: str = Field(index=True, max_length=255)
+    nas_ip: str = Field(index=True, max_length=45)
+    client_ip: str | None = Field(default=None, max_length=45)
+    result: str = Field(index=True, max_length=20)  # "accept" | "reject"
+    auth_type: str | None = Field(default=None, max_length=50)
+    reason: str | None = Field(default=None, max_length=512)
+    reply_message: str | None = Field(default=None, max_length=512)
+
+
+class RadiusAuthEventCreate(RadiusAuthEventBase):
+    pass
+
+
+class RadiusAuthEvent(RadiusAuthEventBase, TimestampModel, table=True):
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+
+
+class RadiusAuthEventPublic(RadiusAuthEventBase):
+    id: uuid.UUID
+    created_at: datetime
+    updated_at: datetime
+
+
+class RadiusAuthEventsPublic(SQLModel):
+    data: list[RadiusAuthEventPublic]
+    count: int
+
+
+# -- RADIUS Accounting Sessions --
+
+class RadiusAccountingSessionBase(SQLModel):
+    session_id: str = Field(index=True, max_length=255)
+    unique_id: str | None = Field(default=None, index=True, max_length=255)
+    username: str = Field(index=True, max_length=255)
+    nas_ip: str = Field(index=True, max_length=45)
+    nas_port: str | None = Field(default=None, max_length=50)
+    framed_ip: str | None = Field(default=None, max_length=45)
+    calling_station_id: str | None = Field(default=None, max_length=50)
+    status: str = Field(index=True, max_length=20)  # "start" | "interim" | "stop"
+    session_time: int = Field(default=0)  # session duration in seconds
+    input_octets: int = Field(default=0)
+    output_octets: int = Field(default=0)
+    terminate_cause: str | None = Field(default=None, max_length=100)
+    start_time: datetime | None = None
+    stop_time: datetime | None = None
+    last_update: datetime = Field(default_factory=_utc_now)
+
+
+class RadiusAccountingSessionCreate(RadiusAccountingSessionBase):
+    pass
+
+
+class RadiusAccountingSessionUpdate(SQLModel):
+    status: str | None = None
+    session_time: int | None = None
+    input_octets: int | None = None
+    output_octets: int | None = None
+    terminate_cause: str | None = None
+    stop_time: datetime | None = None
+    last_update: datetime = Field(default_factory=_utc_now)
+
+
+class RadiusAccountingSession(RadiusAccountingSessionBase, TimestampModel, table=True):
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+
+
+class RadiusAccountingSessionPublic(RadiusAccountingSessionBase):
+    id: uuid.UUID
+    created_at: datetime
+    updated_at: datetime
+
+
+class RadiusAccountingSessionsPublic(SQLModel):
+    data: list[RadiusAccountingSessionPublic]
+    count: int
+
+
+# -- RADIUS Service Management DTOs --
+
+class RadiusServiceStatusPublic(SQLModel):
+    running: bool
+    pid: int | None = None
+    uptime: str | None = None
+    config_valid: bool = True
+    active_sessions: int = 0
+    total_nas_clients: int = 0
+    message: str | None = None
+
+
+class RadiusServiceValidatePublic(SQLModel):
+    valid: bool
+    output: str
+    error: str | None = None
+
+
+# -- Protocol Synchronization State --
+
+class ProtocolSyncState(TimestampModel, table=True):
+    """Persisted synchronization status for TACACS+ and RADIUS."""
+
+    protocol: str = Field(primary_key=True, max_length=32)
+    status: str = Field(default="pending", max_length=32)
+    pending_sync: bool = Field(default=True, nullable=False)
+    last_synced_at: datetime | None = Field(default=None)
+    last_attempt_at: datetime | None = Field(default=None)
+    validation_status: str | None = Field(default=None, max_length=32)
+    validation_error: str | None = Field(
+        default=None, sa_column=Column(sa.Text, nullable=True)
+    )
+    reload_status: str | None = Field(default=None, max_length=32)
+    rolled_back: bool = Field(default=False, nullable=False)
+    error_message: str | None = Field(
+        default=None, sa_column=Column(sa.Text, nullable=True)
+    )
+    active_config_hash: str | None = Field(default=None, max_length=64)
+    last_trigger: str | None = Field(default=None, max_length=128)
+
+
+class ProtocolSyncStatusPublic(SQLModel):
+    protocol: str
+    status: str
+    pending_sync: bool
+    service_running: bool
+    runtime_available: bool = True
+    last_synced_at: datetime | None = None
+    last_attempt_at: datetime | None = None
+    validation_status: str | None = None
+    validation_error: str | None = None
+    reload_status: str | None = None
+    rolled_back: bool = False
+    error_message: str | None = None
+    active_config_hash: str | None = None
+    candidate_config_hash: str | None = None
+    last_trigger: str | None = None
+    updated_at: datetime | None = None
+
+

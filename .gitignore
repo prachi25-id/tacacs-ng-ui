@@ -1,0 +1,38 @@
+.DS_Store
+img/.DS_Store
+.vscode
+node_modules/
+/test-results/
+/playwright-report/
+/blob-report/
+/playwright/.cache/
+
+# Environment files — never commit secrets
+.env
+.env.*
+!.env.example
+.radius-test.env
+scripts/capture-screenshots.js
+
+# Local DB dumps, backups, and test caches
+*.sql
+*.bak*
+*.backup*
+*.before-*
+.pytest_cache/
+
+# Generated TACACS+ runtime config and config snapshots — never commit these
+backend/tacacs_config/etc/tac_plus-ng.cfg
+backend/tacacs_config/etc/config_*.cfg
+
+# Claude Code local settings
+.claude/
+
+# Device configuration dumps with sensitive credentials — never commit these
+docs/**/config-examples/*.conf
+docs/**/config-examples/*.cfg
+docs/**/config-examples/*.backup
+
+# Local deploy notes (host/credentials) - never commit
+server.txt
+credentials.txt

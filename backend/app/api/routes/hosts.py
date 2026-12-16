@@ -1,0 +1,188 @@
+import uuid
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from sqlmodel import func, select
+
+from app.api.deps import (
+    SessionDep,
+    SuperUser,
+    get_client_ip,
+    get_current_user,
+    require_primary_node,
+)
+from app.crud import audit_logs as audit_logs_crud
+from app.crud import config_sync, hosts
+from app.models import (
+    Host,
+    HostCreate,
+    HostPublic,
+    HostsPublic,
+    HostUpdate,
+    Message,
+)
+
+router = APIRouter(prefix="/hosts", tags=["hosts"])
+
+_SENSITIVE = audit_logs_crud._SENSITIVE
+
+
+@router.get(
+    "/",
+    dependencies=[Depends(get_current_user)],
+    response_model=HostsPublic,
+)
+def read_hosts(
+    session: SessionDep, skip: int = 0, limit: int = 100, search: str | None = None
+) -> Any:
+    """
+    Retrieve hosts.
+    """
+
+    count_statement = select(func.count()).select_from(Host)
+    statement = select(Host)
+    if search:
+        f = (
+            Host.name.ilike(f"%{search}%")
+            | Host.ipv4_address.ilike(f"%{search}%")
+            | Host.ipv6_address.ilike(f"%{search}%")
+            | Host.description.ilike(f"%{search}%")
+        )
+        count_statement = count_statement.where(f)
+        statement = statement.where(f)
+    count = session.exec(count_statement).one()
+    hosts = session.exec(statement.offset(skip).limit(limit)).all()
+
+    return HostsPublic(data=hosts, count=count)
+
+
+@router.post(
+    "/",
+    dependencies=[Depends(require_primary_node)],
+    response_model=HostPublic,
+)
+def create_host(
+    *,
+    session: SessionDep,
+    current_user: SuperUser,
+    request: Request,
+    host_in: HostCreate,
+) -> Any:
+    """
+    Create new host.
+    """
+    host = hosts.get_host_by_name(session=session, name=host_in.name)
+    if host:
+        raise HTTPException(
+            status_code=400,
+            detail="The host with this host name already exists in the system.",
+        )
+
+    host = hosts.create_host(session=session, host_create=host_in)
+    audit_logs_crud.log_entity_action(
+        session=session,
+        action="CREATE",
+        entity_type="Host",
+        entity_id=str(host.id),
+        user_id=current_user.id,
+        user_email=current_user.email,
+        ip_address=get_client_ip(request),
+        user_agent=request.headers.get("user-agent"),
+        new_values=host.model_dump_json(exclude=_SENSITIVE),
+    )
+    config_sync.ensure_sync_or_raise(
+        config_sync.sync_tacacs_config(session=session, trigger="host:create")
+    )
+    return host
+
+
+@router.get(
+    "/{id}", dependencies=[Depends(get_current_user)], response_model=HostPublic
+)
+def read_host_by_id(
+    id: uuid.UUID,
+    session: SessionDep,
+) -> Any:
+    """
+    Get a specific host by id.
+    """
+    host = session.get(Host, id)
+    if not host:
+        raise HTTPException(status_code=404, detail="Host not found")
+    return host
+
+
+@router.put(
+    "/{id}",
+    dependencies=[Depends(require_primary_node)],
+    response_model=HostPublic,
+)
+def update_host(
+    *,
+    session: SessionDep,
+    current_user: SuperUser,
+    request: Request,
+    id: uuid.UUID,
+    host_in: HostUpdate,
+) -> Any:
+    """
+    Update a host.
+    """
+    db_host = session.get(Host, id)
+    if not db_host:
+        raise HTTPException(
+            status_code=404,
+            detail="The host with this id does not exist in the system",
+        )
+    old_values = db_host.model_dump_json(exclude=_SENSITIVE)
+    db_host = hosts.update_host(session=session, db_host=db_host, host_in=host_in)
+    audit_logs_crud.log_entity_action(
+        session=session,
+        action="UPDATE",
+        entity_type="Host",
+        entity_id=str(db_host.id),
+        user_id=current_user.id,
+        user_email=current_user.email,
+        ip_address=get_client_ip(request),
+        user_agent=request.headers.get("user-agent"),
+        old_values=old_values,
+        new_values=db_host.model_dump_json(exclude=_SENSITIVE),
+    )
+    config_sync.ensure_sync_or_raise(
+        config_sync.sync_tacacs_config(session=session, trigger="host:update")
+    )
+    return db_host
+
+
+@router.delete(
+    "/{id}",
+    dependencies=[Depends(require_primary_node)],
+)
+def delete_host(
+    session: SessionDep, current_user: SuperUser, request: Request, id: uuid.UUID
+) -> Message:
+    """
+    Delete a host.
+    """
+    host = session.get(Host, id)
+    if not host:
+        raise HTTPException(status_code=404, detail="Host not found")
+
+    old_values = host.model_dump_json(exclude=_SENSITIVE)
+    session.delete(host)
+    session.commit()
+    audit_logs_crud.log_entity_action(
+        session=session,
+        action="DELETE",
+        entity_type="Host",
+        entity_id=str(id),
+        user_id=current_user.id,
+        user_email=current_user.email,
+        ip_address=get_client_ip(request),
+        user_agent=request.headers.get("user-agent"),
+        old_values=old_values,
+    )
+    config_sync.ensure_sync_or_raise(
+        config_sync.sync_tacacs_config(session=session, trigger="host:delete")
+    )
+    return Message(message="Host deleted successfully")

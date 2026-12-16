@@ -1,0 +1,9 @@
+services:
+  frontend:
+    ports:
+      - "8086:80"
+
+networks:
+  traefik-public:
+    external: false
+    name: tacacs-ng-ui-public

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 150" width="900" height="150" role="img" aria-labelledby="wordmark-title">
+  <title id="wordmark-title">IQ NAC Dashboard</title>
+  <text
+    x="450"
+    y="102"
+    text-anchor="middle"
+    fill="#009688"
+    font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif"
+    font-size="82"
+    font-weight="800"
+    letter-spacing="4"
+  >
+    IQ NAC Dashboard
+  </text>
+</svg>

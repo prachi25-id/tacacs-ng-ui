@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-labelledby="logo-title">
+  <title id="logo-title">IQ NAC Dashboard</title>
+  <defs>
+    <!-- Top arc: left to right clockwise (baseline at r=174, cap height extends to ~212) -->
+    <path id="topArc" d="M 82,256 A 174,174 0 0,1 430,256" />
+    <!-- Bottom arc: left to right counter-clockwise (baseline at r=208, cap height extends inward to ~172) -->
+    <path id="bottomArc" d="M 48,256 A 208,208 0 0,0 464,256" />
+  </defs>
+
+  <!-- Outer & inner circular badge rings -->
+  <circle cx="256" cy="256" r="236" fill="#ffffff" stroke="#235a58" stroke-width="3.5" />
+  <circle cx="256" cy="256" r="144" fill="none" stroke="#235a58" stroke-width="3.5" />
+
+  <!-- Top curved brand text: IQ NAC -->
+  <text
+    fill="#235a58"
+    font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif"
+    font-size="48"
+    font-weight="800"
+    letter-spacing="6"
+  >
+    <textPath href="#topArc" startOffset="50%" text-anchor="middle">IQ NAC</textPath>
+  </text>
+
+  <!-- Bottom curved label: DASHBOARD -->
+  <text
+    fill="#235a58"
+    font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif"
+    font-size="42"
+    font-weight="800"
+    letter-spacing="4"
+  >
+    <textPath href="#bottomArc" startOffset="50%" text-anchor="middle">DASHBOARD</textPath>
+  </text>
+
+  <!-- Central hexagonal security shield + network nodes -->
+  <g stroke="#235a58" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Shield outer contour -->
+    <path
+      d="M 256,144 L 342,188 C 340,262 316,322 256,364 C 196,322 172,262 170,188 Z"
+      fill="none"
+      stroke-width="6"
+    />
+
+    <!-- Internal network mesh lines -->
+    <g stroke-width="2.5">
+      <line x1="256" y1="144" x2="210" y2="220" />
+      <line x1="256" y1="144" x2="302" y2="220" />
+      <line x1="170" y1="188" x2="210" y2="220" />
+      <line x1="342" y1="188" x2="302" y2="220" />
+      <line x1="170" y1="188" x2="256" y2="180" />
+      <line x1="342" y1="188" x2="256" y2="180" />
+      <line x1="170" y1="188" x2="188" y2="286" />
+      <line x1="342" y1="188" x2="324" y2="286" />
+      <line x1="210" y1="220" x2="188" y2="286" />
+      <line x1="302" y1="220" x2="324" y2="286" />
+      <line x1="188" y1="286" x2="256" y2="364" />
+      <line x1="324" y1="286" x2="256" y2="364" />
+      <line x1="210" y1="220" x2="256" y2="364" />
+      <line x1="302" y1="220" x2="256" y2="364" />
+    </g>
+
+    <!-- Network nodes -->
+    <g fill="#235a58" stroke="none">
+      <circle cx="256" cy="144" r="9" />
+      <circle cx="170" cy="188" r="9" />
+      <circle cx="342" cy="188" r="9" />
+      <circle cx="210" cy="220" r="6.5" />
+      <circle cx="302" cy="220" r="6.5" />
+      <circle cx="188" cy="286" r="7" />
+      <circle cx="324" cy="286" r="7" />
+      <circle cx="256" cy="364" r="9" />
+    </g>
+  </g>
+
+  <!-- White halo behind user silhouette for crisp separation from mesh lines -->
+  <circle cx="256" cy="214" r="32" fill="#ffffff" />
+  <path
+    d="M 201,302 C 201,264 224,244 256,244 C 288,244 311,264 311,302 C 311,316 286,322 256,322 C 226,322 201,316 201,302 Z"
+    fill="#ffffff"
+  />
+
+  <!-- User silhouette + keyhole -->
+  <circle cx="256" cy="214" r="27" fill="#235a58" />
+  <path
+    d="M 207,300 C 207,267 227,250 256,250 C 285,250 305,267 305,300 C 305,311 283,316 256,316 C 229,316 207,311 207,300 Z"
+    fill="#235a58"
+  />
+  <!-- Keyhole cutout -->
+  <circle cx="256" cy="276" r="7.5" fill="#ffffff" />
+  <path d="M 251.5,279 L 260.5,279 L 263,300 L 249,300 Z" fill="#ffffff" />
+</svg>

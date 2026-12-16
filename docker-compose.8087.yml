@@ -1,0 +1,81 @@
+services:
+  db:
+    image: postgres:18
+    restart: unless-stopped
+    env_file:
+      - .env.8087
+    environment:
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - test_8087_db_data:/var/lib/postgresql/data/pgdata
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+
+  prestart:
+    image: backend:radius-test-8087
+    build:
+      context: ./backend
+    restart: "no"
+    env_file:
+      - .env.8087
+    environment:
+      POSTGRES_SERVER: db
+      POSTGRES_PORT: "5432"
+      TZ: Asia/Kolkata
+    depends_on:
+      db:
+        condition: service_healthy
+    command: bash scripts/prestart.sh
+
+  backend:
+    image: backend:radius-test-8087
+    build:
+      context: ./backend
+    restart: unless-stopped
+    env_file:
+      - .env.8087
+    environment:
+      POSTGRES_SERVER: db
+      POSTGRES_PORT: "5432"
+      TZ: Asia/Kolkata
+    ports:
+      - "2812:1812/udp"
+      - "2813:1813/udp"
+      - "4949:49/tcp"
+    depends_on:
+      db:
+        condition: service_healthy
+      prestart:
+        condition: service_completed_successfully
+    volumes:
+      - ./backend/tacacs_config:/app/tacacs_config
+      - test_8087_tacacs_logs:/var/log/tacacs
+      - test_8087_radius_events:/var/log/radius-events
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/utils/health-check/"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  frontend:
+    image: frontend:radius-test-8087
+    build:
+      context: ./frontend
+      args:
+        VITE_API_URL: ""
+        NODE_ENV: production
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "8087:80"
+
+volumes:
+  test_8087_db_data:
+  test_8087_tacacs_logs:
+  test_8087_radius_events:
