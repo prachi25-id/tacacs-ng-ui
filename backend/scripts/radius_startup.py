@@ -26,9 +26,10 @@ def main() -> None:
         )
 
     if not result.success:
-        raise RuntimeError(result.message)
-
-    logger.info("RADIUS startup configuration installed: %s", result.message)
+        # Don't abort supervisord startup on RADIUS config/LDAP errors; UI surfaces sync state.
+        logger.warning("RADIUS startup configuration skipped/failed: %s", result.message)
+    else:
+        logger.info("RADIUS startup configuration installed: %s", result.message)
 
 
 if __name__ == "__main__":

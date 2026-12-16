@@ -26,6 +26,16 @@ export type ProtocolSyncStatus = {
   updated_at: string | null
 }
 
+export type TacacsLdapSyncResult = {
+  discovered_count: number
+  created_count: number
+  existing_count: number
+  created_groups: string[]
+  config_validation: string
+  activation: string
+  message: string
+}
+
 type ApiResponse<T> = { 200: T }
 
 const security = [{ scheme: "bearer" as const, type: "http" as const }]
@@ -67,6 +77,13 @@ export const ProtocolSyncApi = {
   syncRadius: () =>
     apiClient.post<ApiResponse<{ message: string }>, any, true, "data">({
       url: "/api/v1/radius/service/reload",
+      responseStyle: "data",
+      security,
+    }),
+
+  syncTacacsLdap: () =>
+    apiClient.post<ApiResponse<TacacsLdapSyncResult>, any, true, "data">({
+      url: "/api/v1/tacacs_groups/sync-ldap",
       responseStyle: "data",
       security,
     }),

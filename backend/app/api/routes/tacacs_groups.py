@@ -15,7 +15,10 @@ from app.api.deps import (
 from app.crud import audit_logs as audit_logs_crud
 from app.crud import config_sync, tacacs_groups
 from app.crud import tacacs_configs as tacacs_configs_crud
-from app.crud.tacacs_ldap_sync import discover_tacacs_ldap_groups
+from app.crud.tacacs_ldap_sync import (
+    TacacsLdapDiscoveryError,
+    sync_tacacs_ldap_groups as sync_tacacs_ldap_groups_crud,
+)
 from app.models import (
     Message,
     TacacsGroup,
@@ -113,30 +116,13 @@ def sync_tacacs_ldap_groups(
 ) -> dict[str, Any]:
     """Import missing LDAP groups without assigning authorization or activating config."""
     try:
-        discovered_names = discover_tacacs_ldap_groups(session=session)
-    except Exception:
+        result = sync_tacacs_ldap_groups_crud(session=session)
+    except TacacsLdapDiscoveryError:
         session.rollback()
         raise HTTPException(
             status_code=502,
             detail="LDAP group discovery failed. Check TACACS LDAP/MAVIS settings and backend logs.",
         )
-
-    existing_names = set(session.exec(select(TacacsGroup.group_name)).all())
-    discovered_names = sorted(set(discovered_names))
-    new_names = [name for name in discovered_names if name not in existing_names]
-
-    try:
-        for group_name in new_names:
-            session.add(
-                TacacsGroup(
-                    group_name=group_name,
-                    generate_config=True,
-                    description="Synced from LDAP",
-                )
-            )
-
-        session.commit()
-
     except Exception:
         session.rollback()
         raise HTTPException(
@@ -144,6 +130,7 @@ def sync_tacacs_ldap_groups(
             detail="LDAP group synchronization failed before database commit.",
         )
 
+    new_names = result["created_groups"]
     if new_names:
         audit_logs_crud.log_entity_action(
             session=session,
@@ -164,19 +151,7 @@ def sync_tacacs_ldap_groups(
             description=f"Imported {len(new_names)} TACACS groups from LDAP.",
         )
 
-    return {
-        "discovered_count": len(discovered_names),
-        "created_count": len(new_names),
-        "existing_count": len(discovered_names) - len(new_names),
-        "created_groups": new_names,
-        "config_validation": "deferred",
-        "activation": "deferred",
-        "message": (
-            "LDAP groups imported successfully. TACACS configuration was not "
-            "validated or activated. Assign profiles to groups before the next "
-            "TACACS configuration synchronization."
-        ),
-    }
+    return result
 
 
 @router.get(

@@ -29,7 +29,7 @@ import useAuth, { isLoggedIn } from "@/hooks/useAuth"
 import { handleError } from "@/utils"
 import Logo from "/assets/images/tacacs-ng-ui-logo.svg"
 import { version } from "../../package.json"
-import { emailPattern, passwordRules } from "../utils"
+import { emailPattern } from "../utils"
 
 interface ProvidersStatus {
   google: boolean
@@ -171,7 +171,10 @@ function Login() {
     if (isSubmitting) return
     resetError()
     try {
-      await loginMutation.mutateAsync(data)
+      await loginMutation.mutateAsync({
+        ...data,
+        username: data.username.trim(),
+      })
     } catch {
       // error is handled by useAuth hook
     }
@@ -250,11 +253,12 @@ function Login() {
           <Field
             label="Email"
             invalid={!!errors.username}
-            errorText={errors.username?.message || !!error}
+            errorText={errors.username?.message || error || undefined}
           >
             <Input
               {...register("username", {
                 required: "Username is required",
+                setValueAs: (v: string) => v.trim(),
                 pattern: emailPattern,
               })}
               placeholder="Email"
@@ -284,7 +288,7 @@ function Login() {
                 </Link>
               </Flex>
             }
-            {...register("password", passwordRules())}
+            {...register("password", { required: "Password is required" })}
             placeholder="Password"
             errors={errors}
             size="md"

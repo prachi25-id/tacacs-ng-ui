@@ -20,13 +20,15 @@ from app.core.db import engine
 from app.crud.alert_evaluator import evaluate_all_rules
 from app.crud.audit_logs import purge_old_audit_logs
 from app.crud.ml_anomaly_scorer import run_daily_anomaly_scoring
-from app.models import HaConfig, HaPeerNode, TacacsGroup
+from app.crud.tacacs_ldap_sync import has_real_ldap_target, sync_tacacs_ldap_groups
+from app.models import HaConfig, HaPeerNode
 
 logger = logging.getLogger(__name__)
 
 _PURGE_INTERVAL_SECONDS = 24 * 60 * 60  # 24 hours
 _ALERT_EVAL_INTERVAL_SECONDS = 5 * 60  # 5 minutes
 _ML_SCORING_INTERVAL_SECONDS = 24 * 60 * 60  # 24 hours
+_LDAP_SYNC_INTERVAL_SECONDS = 5 * 60  # 5 minutes
 
 
 def _seed_ha_config(session: Session) -> None:
@@ -91,53 +93,28 @@ async def _ml_scoring_loop() -> None:
         await asyncio.sleep(_ML_SCORING_INTERVAL_SECONDS)
 
 
-async def _tacacs_ldap_group_sync_loop() -> None:
-    """Import missing LDAP TACACS group names without activating TACACS."""
-    await asyncio.sleep(60)
+def _run_tacacs_ldap_sync_once() -> None:
+    with Session(engine) as session:
+        if not has_real_ldap_target(session=session):
+            return
+        result = sync_tacacs_ldap_groups(session=session)
+        if result["created_count"] > 0:
+            logger.info(
+                "Scheduled TACACS LDAP group sync imported %d group(s): %s",
+                result["created_count"],
+                result["created_groups"],
+            )
+
+
+async def _tacacs_ldap_sync_loop() -> None:
+    await asyncio.sleep(30)  # brief startup delay
     while True:
-        try:
-            from app.crud.tacacs_ldap_sync import discover_tacacs_ldap_groups
-
-            with Session(engine) as session:
-                try:
-                    discovered = sorted(
-                        set(discover_tacacs_ldap_groups(session=session))
-                    )
-                    existing = set(
-                        session.exec(select(TacacsGroup.group_name)).all()
-                    )
-                    new_names = [
-                        name for name in discovered if name not in existing
-                    ]
-
-                    for group_name in new_names:
-                        session.add(
-                            TacacsGroup(
-                                group_name=group_name,
-                                generate_config=True,
-                                description="Synced from LDAP",
-                            )
-                        )
-
-                    if new_names:
-                        session.commit()
-                        logger.info(
-                            "Automatic LDAP TACACS group sync imported %d groups: %s",
-                            len(new_names),
-                            new_names,
-                        )
-                    else:
-                        session.rollback()
-                        logger.info(
-                            "Automatic LDAP TACACS group sync: no new groups"
-                        )
-                except Exception:
-                    session.rollback()
-                    raise
-        except Exception:
-            logger.exception("Automatic LDAP TACACS group sync failed")
-
-        await asyncio.sleep(300)
+        if settings.NODE_ROLE == "primary":
+            try:
+                await asyncio.to_thread(_run_tacacs_ldap_sync_once)
+            except Exception:
+                logger.warning("Scheduled TACACS LDAP group sync failed", exc_info=True)
+        await asyncio.sleep(_LDAP_SYNC_INTERVAL_SECONDS)
 
 
 async def _stats_collection_loop() -> None:
@@ -217,9 +194,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
             if stats_interval > 0:
                 tasks.append(asyncio.create_task(_stats_collection_loop()))
         if settings.NODE_ROLE == "primary":
-            tasks.append(
-                asyncio.create_task(_tacacs_ldap_group_sync_loop())
-            )
+            tasks.append(asyncio.create_task(_tacacs_ldap_sync_loop()))
 
         try:
             yield

@@ -3,7 +3,7 @@ import secrets
 import uuid
 from typing import Any
 
-from sqlmodel import Session, select
+from sqlmodel import Session, func, select
 
 from app.core.config import settings
 from app.core.security import get_password_hash, verify_password
@@ -37,9 +37,11 @@ def update_user(*, session: Session, db_user: User, user_in: UserUpdate) -> Any:
 
 
 def get_user_by_email(*, session: Session, email: str) -> User | None:
-    statement = select(User).where(User.email == email)
-    session_user = session.exec(statement).first()
-    return session_user
+    normalized = email.strip().lower()
+    if not normalized:
+        return None
+    statement = select(User).where(func.lower(User.email) == normalized)
+    return session.exec(statement).first()
 
 
 def authenticate(*, session: Session, email: str, password: str) -> User | None:

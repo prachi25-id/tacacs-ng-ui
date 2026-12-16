@@ -27,6 +27,9 @@ def test_authenticate_user(db: Session) -> None:
     authenticated_user = users.authenticate(session=db, email=email, password=password)
     assert authenticated_user
     assert user.email == authenticated_user.email
+    assert users.authenticate(
+        session=db, email=f" {email.upper()} ", password=password
+    )
 
 
 def test_not_authenticate_user(db: Session) -> None:

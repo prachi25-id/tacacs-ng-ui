@@ -1,6 +1,7 @@
 import {
   Badge,
   Box,
+  Button,
   EmptyState,
   Flex,
   HStack,
@@ -8,11 +9,12 @@ import {
   Text,
   VStack,
 } from "@chakra-ui/react"
-import { useQuery } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useState } from "react"
-import { FiSearch, FiUsers } from "react-icons/fi"
+import { FiRefreshCw, FiSearch, FiUsers } from "react-icons/fi"
 
 import { TacacsGroupsService } from "@/client"
+import { ProtocolSyncApi } from "@/client/protocol-sync"
 import { PageSizeSelect } from "@/components/Common/PageSizeSelect"
 import { SearchBox } from "@/components/Common/SearchBox"
 import { TacacsGroupActionsMenu } from "@/components/Common/TacacsGroupActionsMenu"
@@ -25,6 +27,9 @@ import {
   PaginationPrevTrigger,
   PaginationRoot,
 } from "@/components/ui/pagination.tsx"
+import useAuth from "@/hooks/useAuth"
+import useCustomToast from "@/hooks/useCustomToast"
+import { extractErrorMessage } from "@/utils"
 
 const DEFAULT_PER_PAGE = 10
 
@@ -42,6 +47,27 @@ export function TacacsGroupsSection({
   onSearchChange,
 }: TacacsGroupsSectionProps) {
   const [perPage, setPerPage] = useState(DEFAULT_PER_PAGE)
+  const { user: currentUser } = useAuth()
+  const queryClient = useQueryClient()
+  const { showSuccessToast, showErrorToast } = useCustomToast()
+
+  const syncLdapMutation = useMutation({
+    mutationFn: () => ProtocolSyncApi.syncTacacsLdap(),
+    onSuccess: async (res) => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["tacacs_groups"] }),
+        queryClient.invalidateQueries({ queryKey: ["protocol_sync_status"] }),
+      ])
+      showSuccessToast(
+        res.created_count > 0
+          ? `Imported ${res.created_count} LDAP group(s) (${res.discovered_count} discovered).`
+          : `All ${res.discovered_count} LDAP group(s) are already synced.`,
+      )
+    },
+    onError: (err) => {
+      showErrorToast(extractErrorMessage(err))
+    },
+  })
 
   const { data, isLoading, isPlaceholderData } = useQuery({
     queryFn: () =>
@@ -60,7 +86,19 @@ export function TacacsGroupsSection({
   return (
     <>
       <Flex mt={4} align="center" justify="space-between" gap={4} wrap="wrap">
-        <AddTacacsGroup />
+        <HStack gap={2} wrap="wrap">
+          <AddTacacsGroup />
+          {currentUser?.is_superuser && (
+            <Button
+              variant="outline"
+              onClick={() => syncLdapMutation.mutate()}
+              loading={syncLdapMutation.isPending}
+            >
+              <FiRefreshCw />
+              Sync from LDAP
+            </Button>
+          )}
+        </HStack>
         <SearchBox
           initialValue={search}
           onSearch={onSearchChange}
