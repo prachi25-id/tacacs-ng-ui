@@ -847,6 +847,25 @@ def write_and_reload_radius_config(
             if stage_ldap_link.is_symlink() or stage_ldap_link.exists():
                 stage_ldap_link.unlink()
 
+        # Allow the FreeRADIUS validator (freerad) to read the staging tree.
+        import grp
+        import os
+        import pwd
+
+        freerad = pwd.getpwnam("freerad")
+        freerad_gid = grp.getgrnam("freerad").gr_gid
+
+        for current_root, dirnames, filenames in os.walk(tmpdir, followlinks=False):
+            os.chown(current_root, freerad.pw_uid, freerad_gid)
+            os.chmod(current_root, 0o750)
+
+            for entry in dirnames + filenames:
+                entry_path = os.path.join(current_root, entry)
+                if os.path.islink(entry_path):
+                    continue
+                os.chown(entry_path, freerad.pw_uid, freerad_gid)
+                os.chmod(entry_path, 0o750 if os.path.isdir(entry_path) else 0o640)
+
         validation = validate_radius_config(config_dir=stage_base)
         if not validation.valid:
             diagnostic = (

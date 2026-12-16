@@ -74,7 +74,6 @@ def create_rulesetscript(
     current_user: SuperUser,
     request: Request,
     rulesetscript_in: RulesetScriptCreate,
-    auto_sync: bool = True,
 ) -> Any:
     """
     Create new rulesetscript.
@@ -94,10 +93,9 @@ def create_rulesetscript(
         user_agent=request.headers.get("user-agent"),
         new_values=rulesetscript.model_dump_json(exclude=_SENSITIVE),
     )
-    if auto_sync:
-        config_sync.ensure_sync_or_raise(
-            config_sync.sync_tacacs_config(session=session, trigger="rulesetscript:create")
-        )
+    config_sync.ensure_sync_or_raise(
+        config_sync.sync_tacacs_config(session=session, trigger="rulesetscript:create")
+    )
     return rulesetscript
 
 

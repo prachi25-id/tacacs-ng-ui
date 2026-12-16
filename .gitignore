@@ -9,17 +9,9 @@ node_modules/
 
 # Environment files — never commit secrets
 .env
-.env.*
-!.env.example
-.radius-test.env
+.env.local
+.env.*.local
 scripts/capture-screenshots.js
-
-# Local DB dumps, backups, and test caches
-*.sql
-*.bak*
-*.backup*
-*.before-*
-.pytest_cache/
 
 # Generated TACACS+ runtime config and config snapshots — never commit these
 backend/tacacs_config/etc/tac_plus-ng.cfg
@@ -36,3 +28,18 @@ docs/**/config-examples/*.backup
 # Local deploy notes (host/credentials) - never commit
 server.txt
 credentials.txt
+
+# Environment files and secrets
+.env
+.env.*
+!.env.example
+
+# Local database dumps, backups and temporary files
+*.sql
+*.bak*
+*.backup*
+*.before-*
+.pytest_cache/
+
+# Generated email template output
+backend/app/email-templates/build/

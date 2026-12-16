@@ -613,15 +613,7 @@ def get_protocol_sync_status(
     *, session: Session, protocol: str
 ) -> ProtocolSyncStatusPublic:
     """Return live + persisted synchronization status without modifying DB state."""
-    try:
-        row = session.get(ProtocolSyncState, protocol)
-    except Exception:
-        log.warning("Could not read sync state for %s", protocol, exc_info=True)
-        try:
-            session.rollback()
-        except Exception:
-            pass
-        row = None
+    row = session.get(ProtocolSyncState, protocol)
 
     if protocol == "tacacs":
         runtime_ok = tacacs_runtime_available()

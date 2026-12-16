@@ -111,7 +111,7 @@ def sync_tacacs_ldap_groups(
     current_user: SuperUser,
     request: Request,
 ) -> dict[str, Any]:
-    """Import missing LDAP groups without assigning authorization."""
+    """Import missing LDAP groups without assigning authorization or activating config."""
     try:
         discovered_names = discover_tacacs_ldap_groups(session=session)
     except Exception:
@@ -135,53 +135,13 @@ def sync_tacacs_ldap_groups(
                 )
             )
 
-        session.flush()
-
-        config_text = tacacs_configs_crud.generate_tacacs_ng_config(
-            session=session
-        )
-        validation = tacacs_configs_crud.validate_config_text(text=config_text)
-
-        if validation.get("status") != "success":
-            session.rollback()
-            raise HTTPException(
-                status_code=422,
-                detail={
-                    "message": "Generated TACACS configuration failed validation. No LDAP groups were saved.",
-                    "line": validation.get("line"),
-                    "validation_message": validation.get("message"),
-                },
-            )
-
         session.commit()
 
-    except HTTPException:
-        raise
-    except tacacs_configs_crud.ConfigCheckError:
-        session.rollback()
-        raise HTTPException(
-            status_code=500,
-            detail="The TACACS configuration validator could not run. No LDAP groups were saved.",
-        )
     except Exception:
         session.rollback()
         raise HTTPException(
             status_code=500,
             detail="LDAP group synchronization failed before database commit.",
-        )
-
-    sync_res = config_sync.sync_tacacs_config(
-        session=session,
-        trigger="tacacs_group:sync_ldap",
-        restart=True,
-    )
-    if sync_res.success:
-        activation = "unchanged" if "already synchronized" in sync_res.message else "success"
-        activation_message = sync_res.message
-    else:
-        activation = "failed"
-        activation_message = (
-            f"LDAP groups were saved, but TACACS activation failed: {sync_res.message}"
         )
 
     if new_names:
@@ -209,9 +169,13 @@ def sync_tacacs_ldap_groups(
         "created_count": len(new_names),
         "existing_count": len(discovered_names) - len(new_names),
         "created_groups": new_names,
-        "config_validation": "success",
-        "activation": activation,
-        "message": activation_message,
+        "config_validation": "deferred",
+        "activation": "deferred",
+        "message": (
+            "LDAP groups imported successfully. TACACS configuration was not "
+            "validated or activated. Assign profiles to groups before the next "
+            "TACACS configuration synchronization."
+        ),
     }
 
 

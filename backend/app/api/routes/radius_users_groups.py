@@ -146,7 +146,6 @@ def create_radius_user(
     payload: RadiusUserCreateRequest,
     session: SessionDep,
     current_user: SuperUser,
-    auto_sync: bool = True,
 ):
     existing = session.exec(
         select(RadiusUser).where(RadiusUser.username == payload.username)
@@ -169,10 +168,9 @@ def create_radius_user(
         session.rollback()
         raise HTTPException(status_code=409, detail="RADIUS username already exists")
 
-    if auto_sync:
-        config_sync.ensure_sync_or_raise(
-            config_sync.sync_radius_config(session=session, trigger="radius_user:create")
-        )
+    config_sync.ensure_sync_or_raise(
+        config_sync.sync_radius_config(session=session, trigger="radius_user:create")
+    )
     return _user_public(user)
 
 
@@ -198,7 +196,6 @@ def update_radius_user(
     payload: RadiusUserUpdateRequest,
     session: SessionDep,
     current_user: SuperUser,
-    auto_sync: bool = True,
 ):
     user = session.get(RadiusUser, user_id)
     if not user:
@@ -226,10 +223,9 @@ def update_radius_user(
     session.add(user)
     session.commit()
     session.refresh(user)
-    if auto_sync:
-        config_sync.ensure_sync_or_raise(
-            config_sync.sync_radius_config(session=session, trigger="radius_user:update")
-        )
+    config_sync.ensure_sync_or_raise(
+        config_sync.sync_radius_config(session=session, trigger="radius_user:update")
+    )
     return _user_public(user)
 
 
@@ -242,7 +238,6 @@ def delete_radius_user(
     user_id: uuid.UUID,
     session: SessionDep,
     current_user: SuperUser,
-    auto_sync: bool = True,
 ):
     user = session.get(RadiusUser, user_id)
     if not user:
@@ -250,10 +245,9 @@ def delete_radius_user(
 
     session.delete(user)
     session.commit()
-    if auto_sync:
-        config_sync.ensure_sync_or_raise(
-            config_sync.sync_radius_config(session=session, trigger="radius_user:delete")
-        )
+    config_sync.ensure_sync_or_raise(
+        config_sync.sync_radius_config(session=session, trigger="radius_user:delete")
+    )
 
 
 # ---------- Groups ----------
@@ -300,7 +294,6 @@ def create_radius_group(
     payload: RadiusGroupCreateRequest,
     session: SessionDep,
     current_user: SuperUser,
-    auto_sync: bool = True,
 ):
     existing = session.exec(
         select(RadiusGroup).where(RadiusGroup.name == payload.name)
@@ -322,10 +315,9 @@ def create_radius_group(
         session.rollback()
         raise HTTPException(status_code=409, detail="RADIUS group already exists")
 
-    if auto_sync:
-        config_sync.ensure_sync_or_raise(
-            config_sync.sync_radius_config(session=session, trigger="radius_group:create")
-        )
+    config_sync.ensure_sync_or_raise(
+        config_sync.sync_radius_config(session=session, trigger="radius_group:create")
+    )
     return _group_public(group)
 
 
@@ -351,7 +343,6 @@ def update_radius_group(
     payload: RadiusGroupUpdateRequest,
     session: SessionDep,
     current_user: SuperUser,
-    auto_sync: bool = True,
 ):
     group = session.get(RadiusGroup, group_id)
     if not group:
@@ -376,10 +367,9 @@ def update_radius_group(
     session.add(group)
     session.commit()
     session.refresh(group)
-    if auto_sync:
-        config_sync.ensure_sync_or_raise(
-            config_sync.sync_radius_config(session=session, trigger="radius_group:update")
-        )
+    config_sync.ensure_sync_or_raise(
+        config_sync.sync_radius_config(session=session, trigger="radius_group:update")
+    )
     return _group_public(group)
 
 
@@ -392,7 +382,6 @@ def delete_radius_group(
     group_id: uuid.UUID,
     session: SessionDep,
     current_user: SuperUser,
-    auto_sync: bool = True,
 ):
     group = session.get(RadiusGroup, group_id)
     if not group:
@@ -400,10 +389,9 @@ def delete_radius_group(
 
     session.delete(group)
     session.commit()
-    if auto_sync:
-        config_sync.ensure_sync_or_raise(
-            config_sync.sync_radius_config(session=session, trigger="radius_group:delete")
-        )
+    config_sync.ensure_sync_or_raise(
+        config_sync.sync_radius_config(session=session, trigger="radius_group:delete")
+    )
 
 
 # ---------- User/group memberships ----------
@@ -441,7 +429,6 @@ def create_radius_membership(
     payload: RadiusMembershipCreateRequest,
     session: SessionDep,
     current_user: SuperUser,
-    auto_sync: bool = True,
 ):
     user = session.get(RadiusUser, payload.user_id)
     group = session.get(RadiusGroup, payload.group_id)
@@ -473,10 +460,9 @@ def create_radius_membership(
         session.rollback()
         raise HTTPException(status_code=409, detail="Membership already exists")
 
-    if auto_sync:
-        config_sync.ensure_sync_or_raise(
-            config_sync.sync_radius_config(session=session, trigger="radius_membership:create")
-        )
+    config_sync.ensure_sync_or_raise(
+        config_sync.sync_radius_config(session=session, trigger="radius_membership:create")
+    )
     return {
         "id": membership.id,
         "user_id": membership.user_id,
@@ -493,7 +479,6 @@ def delete_radius_membership(
     membership_id: uuid.UUID,
     session: SessionDep,
     current_user: SuperUser,
-    auto_sync: bool = True,
 ):
     membership = session.get(RadiusUserGroup, membership_id)
     if not membership:
@@ -501,10 +486,9 @@ def delete_radius_membership(
 
     session.delete(membership)
     session.commit()
-    if auto_sync:
-        config_sync.ensure_sync_or_raise(
-            config_sync.sync_radius_config(session=session, trigger="radius_membership:delete")
-        )
+    config_sync.ensure_sync_or_raise(
+        config_sync.sync_radius_config(session=session, trigger="radius_membership:delete")
+    )
 
 # ---------- Check and reply attributes ----------
 
@@ -569,7 +553,6 @@ def create_check_attribute(
     payload: RadiusAttributeCreateRequest,
     session: SessionDep,
     current_user: SuperUser,
-    auto_sync: bool = True,
 ):
     _validate_attribute_owner(payload.user_id, payload.group_id)
 
@@ -582,10 +565,9 @@ def create_check_attribute(
     session.add(item)
     session.commit()
     session.refresh(item)
-    if auto_sync:
-        config_sync.ensure_sync_or_raise(
-            config_sync.sync_radius_config(session=session, trigger="radius_check_attr:create")
-        )
+    config_sync.ensure_sync_or_raise(
+        config_sync.sync_radius_config(session=session, trigger="radius_check_attr:create")
+    )
     return _attribute_public(item)
 
 
@@ -598,7 +580,6 @@ def update_check_attribute(
     payload: RadiusAttributeUpdateRequest,
     session: SessionDep,
     current_user: SuperUser,
-    auto_sync: bool = True,
 ):
     item = session.get(RadiusCheckAttribute, attribute_id)
     if not item:
@@ -610,10 +591,9 @@ def update_check_attribute(
     session.add(item)
     session.commit()
     session.refresh(item)
-    if auto_sync:
-        config_sync.ensure_sync_or_raise(
-            config_sync.sync_radius_config(session=session, trigger="radius_check_attr:update")
-        )
+    config_sync.ensure_sync_or_raise(
+        config_sync.sync_radius_config(session=session, trigger="radius_check_attr:update")
+    )
     return _attribute_public(item)
 
 
@@ -626,17 +606,15 @@ def delete_check_attribute(
     attribute_id: uuid.UUID,
     session: SessionDep,
     current_user: SuperUser,
-    auto_sync: bool = True,
 ):
     item = session.get(RadiusCheckAttribute, attribute_id)
     if not item:
         raise HTTPException(status_code=404, detail="Check attribute not found")
     session.delete(item)
     session.commit()
-    if auto_sync:
-        config_sync.ensure_sync_or_raise(
-            config_sync.sync_radius_config(session=session, trigger="radius_check_attr:delete")
-        )
+    config_sync.ensure_sync_or_raise(
+        config_sync.sync_radius_config(session=session, trigger="radius_check_attr:delete")
+    )
 
 
 @router.get("/reply-attributes/")
@@ -664,7 +642,6 @@ def create_reply_attribute(
     payload: RadiusAttributeCreateRequest,
     session: SessionDep,
     current_user: SuperUser,
-    auto_sync: bool = True,
 ):
     _validate_attribute_owner(payload.user_id, payload.group_id)
 
@@ -677,10 +654,9 @@ def create_reply_attribute(
     session.add(item)
     session.commit()
     session.refresh(item)
-    if auto_sync:
-        config_sync.ensure_sync_or_raise(
-            config_sync.sync_radius_config(session=session, trigger="radius_reply_attr:create")
-        )
+    config_sync.ensure_sync_or_raise(
+        config_sync.sync_radius_config(session=session, trigger="radius_reply_attr:create")
+    )
     return _attribute_public(item)
 
 
@@ -693,7 +669,6 @@ def update_reply_attribute(
     payload: RadiusAttributeUpdateRequest,
     session: SessionDep,
     current_user: SuperUser,
-    auto_sync: bool = True,
 ):
     item = session.get(RadiusReplyAttribute, attribute_id)
     if not item:
@@ -705,10 +680,9 @@ def update_reply_attribute(
     session.add(item)
     session.commit()
     session.refresh(item)
-    if auto_sync:
-        config_sync.ensure_sync_or_raise(
-            config_sync.sync_radius_config(session=session, trigger="radius_reply_attr:update")
-        )
+    config_sync.ensure_sync_or_raise(
+        config_sync.sync_radius_config(session=session, trigger="radius_reply_attr:update")
+    )
     return _attribute_public(item)
 
 
@@ -721,14 +695,12 @@ def delete_reply_attribute(
     attribute_id: uuid.UUID,
     session: SessionDep,
     current_user: SuperUser,
-    auto_sync: bool = True,
 ):
     item = session.get(RadiusReplyAttribute, attribute_id)
     if not item:
         raise HTTPException(status_code=404, detail="Reply attribute not found")
     session.delete(item)
     session.commit()
-    if auto_sync:
-        config_sync.ensure_sync_or_raise(
-            config_sync.sync_radius_config(session=session, trigger="radius_reply_attr:delete")
-        )
+    config_sync.ensure_sync_or_raise(
+        config_sync.sync_radius_config(session=session, trigger="radius_reply_attr:delete")
+    )
