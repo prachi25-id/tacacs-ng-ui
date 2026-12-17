@@ -98,6 +98,7 @@ export function LDAPAttributePanel({ kind }: { kind: "check" | "reply" }) {
   const groups: LDAPGroup[] = (groupsQuery.data as any)?.data ?? []
 
   const response = selectedGroupQuery.data as any
+  const isMissingFromLdap = Boolean(response?.missing_from_ldap)
   const rows: LDAPAttribute[] = response
     ? ((isCheck ? response.check_attributes : response.reply_attributes) ?? [])
     : []
@@ -123,9 +124,12 @@ export function LDAPAttributePanel({ kind }: { kind: "check" | "reply" }) {
       })
     },
     onSuccess: async () => {
-      await queryClient.invalidateQueries({
-        queryKey: ["radius-ldap-group-attributes", ownerDn],
-      })
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: ["radius-ldap-group-attributes", ownerDn],
+        }),
+        queryClient.invalidateQueries({ queryKey: ["protocol_sync_status"] }),
+      ])
       resetForm()
     },
   })
@@ -140,19 +144,27 @@ export function LDAPAttributePanel({ kind }: { kind: "check" | "reply" }) {
       })
     },
     onSuccess: async () => {
-      await queryClient.invalidateQueries({
-        queryKey: ["radius-ldap-group-attributes", ownerDn],
-      })
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: ["radius-ldap-group-attributes", ownerDn],
+        }),
+        queryClient.invalidateQueries({ queryKey: ["protocol_sync_status"] }),
+      ])
       resetForm()
     },
   })
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) => deleteGroupAttribute(id, kind),
-    onSuccess: () =>
-      queryClient.invalidateQueries({
-        queryKey: ["radius-ldap-group-attributes", ownerDn],
-      }),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: ["radius-ldap-group-attributes", ownerDn],
+        }),
+        queryClient.invalidateQueries({ queryKey: ["radius-ldap-groups"] }),
+        queryClient.invalidateQueries({ queryKey: ["protocol_sync_status"] }),
+      ])
+    },
   })
 
   const startEdit = (item: LDAPAttribute) => {
@@ -233,7 +245,9 @@ export function LDAPAttributePanel({ kind }: { kind: "check" | "reply" }) {
             {ownerType === "group" &&
               groups.map((group) => (
                 <option key={group.dn} value={group.dn}>
-                  {group.name || group.dn} ({group.member_count} members)
+                  {group.missing_from_ldap
+                    ? `${group.name || group.dn} (deleted from LDAP — orphaned)`
+                    : `${group.name || group.dn} (${group.member_count} members)`}
                 </option>
               ))}
           </select>
@@ -250,61 +264,75 @@ export function LDAPAttributePanel({ kind }: { kind: "check" | "reply" }) {
 
       {ownerType === "group" && ownerDn && (
         <Box mt={4}>
-          <Heading size="sm" mb={3}>
-            {editing ? "Edit LDAP Group Attribute" : "Add LDAP Group Attribute"}
-          </Heading>
-
-          <Flex gap={3} wrap="wrap" align="end">
-            <Box minW="180px" flex="2">
-              <Text mb={1}>Attribute</Text>
-              <Input
-                value={attribute}
-                onChange={(e) => setAttribute(e.target.value)}
-                placeholder="e.g. Reply-Message"
-              />
-            </Box>
-            <Box minW="100px">
-              <Text mb={1}>Operator</Text>
-              <Input
-                value={operator}
-                onChange={(e) => setOperator(e.target.value)}
-                maxLength={2}
-              />
-            </Box>
-            <Box minW="180px" flex="2">
-              <Text mb={1}>Value</Text>
-              <Input
-                value={value}
-                onChange={(e) => setValue(e.target.value)}
-                placeholder="Attribute value"
-              />
-            </Box>
-          </Flex>
-
-          <Flex gap={2} mt={3}>
-            <Button
-              colorPalette="blue"
-              disabled={
-                !attribute.trim() || !operator.trim() || !value.trim() || busy
-              }
-              loading={busy}
-              onClick={() =>
-                editing ? updateMutation.mutate() : createMutation.mutate()
-              }
-            >
-              {editing ? "Save Changes" : "Add LDAP Group Attribute"}
-            </Button>
-            {editing && (
-              <Button variant="outline" onClick={resetForm}>
-                Cancel
-              </Button>
-            )}
-          </Flex>
-
-          {(createMutation.isError || updateMutation.isError) && (
-            <Text color="red.500" mt={2}>
-              {String(createMutation.error ?? updateMutation.error)}
+          {isMissingFromLdap ? (
+            <Text color="orange.500" fontSize="sm" mb={3}>
+              This LDAP group no longer exists in the directory. Delete its
+              orphaned attributes below to clear RADIUS validation errors.
             </Text>
+          ) : (
+            <>
+              <Heading size="sm" mb={3}>
+                {editing
+                  ? "Edit LDAP Group Attribute"
+                  : "Add LDAP Group Attribute"}
+              </Heading>
+
+              <Flex gap={3} wrap="wrap" align="end">
+                <Box minW="180px" flex="2">
+                  <Text mb={1}>Attribute</Text>
+                  <Input
+                    value={attribute}
+                    onChange={(e) => setAttribute(e.target.value)}
+                    placeholder="e.g. Reply-Message"
+                  />
+                </Box>
+                <Box minW="100px">
+                  <Text mb={1}>Operator</Text>
+                  <Input
+                    value={operator}
+                    onChange={(e) => setOperator(e.target.value)}
+                    maxLength={2}
+                  />
+                </Box>
+                <Box minW="180px" flex="2">
+                  <Text mb={1}>Value</Text>
+                  <Input
+                    value={value}
+                    onChange={(e) => setValue(e.target.value)}
+                    placeholder="Attribute value"
+                  />
+                </Box>
+              </Flex>
+
+              <Flex gap={2} mt={3}>
+                <Button
+                  colorPalette="blue"
+                  disabled={
+                    !attribute.trim() ||
+                    !operator.trim() ||
+                    !value.trim() ||
+                    busy
+                  }
+                  loading={busy}
+                  onClick={() =>
+                    editing ? updateMutation.mutate() : createMutation.mutate()
+                  }
+                >
+                  {editing ? "Save Changes" : "Add LDAP Group Attribute"}
+                </Button>
+                {editing && (
+                  <Button variant="outline" onClick={resetForm}>
+                    Cancel
+                  </Button>
+                )}
+              </Flex>
+
+              {(createMutation.isError || updateMutation.isError) && (
+                <Text color="red.500" mt={2}>
+                  {String(createMutation.error ?? updateMutation.error)}
+                </Text>
+              )}
+            </>
           )}
 
           <Heading size="sm" mt={5} mb={3}>
@@ -346,13 +374,15 @@ export function LDAPAttributePanel({ kind }: { kind: "check" | "reply" }) {
                     </Text>
                   </Box>
                   <Flex gap={2}>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => startEdit(item)}
-                    >
-                      Edit
-                    </Button>
+                    {!isMissingFromLdap && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => startEdit(item)}
+                      >
+                        Edit
+                      </Button>
+                    )}
                     <Button
                       size="sm"
                       colorPalette="red"

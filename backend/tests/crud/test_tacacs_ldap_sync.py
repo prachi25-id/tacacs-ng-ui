@@ -1,5 +1,7 @@
 """Tests for bidirectional TACACS+ LDAP group discovery and reconciliation."""
 
+from collections.abc import Generator
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -17,6 +19,21 @@ from app.models import (
     RulesetScriptSet,
     TacacsGroup,
 )
+
+
+_TEST_GROUP_NAMES = [
+    "net-switches-priv1",
+    "net-switches-priv15",
+    "ldap-new-group",
+    "ldap-deleted-group",
+    "manual-local-group",
+    "manual-keep-rule",
+    "ldap-keep-on-error",
+    "ldap-rollback-delete",
+    "ldap-rollback-create",
+    "e2e-custom-group",
+]
+_TEST_RULESET_NAMES = ["ldap-sync-test-ruleset", "ldap-rollback-ruleset"]
 
 
 def _set_mavis(db: Session, entries: dict[str, str]) -> None:
@@ -40,6 +57,37 @@ def _cleanup_groups(db: Session, names: list[str]) -> None:
         if grp is not None:
             db.delete(grp)
     db.commit()
+
+
+@pytest.fixture(autouse=True)
+def _restore_mavis_and_test_rows(db: Session) -> Generator[None, None, None]:
+    """Ensure running pytest never overwrites or pollutes live MAVIS/Ruleset rows."""
+    snapshot = [(row.mavis_key, row.mavis_value) for row in db.exec(select(Mavis)).all()]
+    existing_group_names = {
+        g.group_name
+        for g in db.exec(
+            select(TacacsGroup).where(TacacsGroup.group_name.in_(_TEST_GROUP_NAMES))
+        ).all()
+    }
+    try:
+        yield
+    finally:
+        db.rollback()
+        _cleanup_groups(
+            db, [name for name in _TEST_GROUP_NAMES if name not in existing_group_names]
+        )
+        for rs_name in _TEST_RULESET_NAMES:
+            rs = db.exec(select(Ruleset).where(Ruleset.name == rs_name)).first()
+            if rs is not None:
+                for script in db.exec(
+                    select(RulesetScript).where(RulesetScript.ruleset_id == rs.id)
+                ).all():
+                    db.delete(script)
+                db.delete(rs)
+        db.exec(delete(Mavis))
+        for key, value in snapshot:
+            db.add(Mavis(mavis_key=key, mavis_value=value))
+        db.commit()
 
 
 def test_group_search_filter_handles_mavis_and_ad() -> None:
@@ -555,3 +603,200 @@ def test_sync_ldap_endpoint_reports_counts(
         "message",
     ):
         assert key in body
+
+
+def test_tacacs_ldap_config_crud_endpoints(
+    client: TestClient,
+    db: Session,
+    superuser_token_headers: dict[str, str],
+) -> None:
+    _set_mavis(
+        db,
+        {
+            "LDAP_BINDDN": "cn=legacy,dc=example,dc=local",
+            "LDAP_BINDPW": "legacy-pw",
+        },
+    )
+    payload = {
+        "ldap_url": "ldap://192.0.2.20:389",
+        "bind_dn": "cn=admin,dc=example,dc=local",
+        "bind_password": "top-secret-password",
+        "base_dn": "dc=example,dc=local",
+        "user_search_base": "ou=People,dc=example,dc=local",
+        "user_filter": "(uid={username})",
+        "username_attribute": "uid",
+        "group_search_base": "ou=Groups,dc=example,dc=local",
+        "group_filter": "(objectClass=groupOfNames)",
+        "group_member_attribute": "member",
+        "group_name_attribute": "cn",
+        "use_ssl": False,
+        "start_tls": False,
+        "enabled": True,
+    }
+    sync_ok = config_sync.SyncResult(
+        success=True,
+        protocol="tacacs",
+        status="in_sync",
+        message="Synchronized",
+    )
+
+    with patch.object(config_sync, "sync_tacacs_config", return_value=sync_ok) as mock_sync:
+        put_resp = client.put(
+            f"{settings.API_V1_STR}/mavises/ldap/config",
+            headers=superuser_token_headers,
+            json=payload,
+        )
+    assert put_resp.status_code == 200
+    mock_sync.assert_called_once()
+    saved = put_resp.json()
+    assert saved["configured"] is True
+    assert saved["password_is_set"] is True
+    assert "bind_password" not in saved
+    assert saved["ldap_url"] == "ldap://192.0.2.20:389"
+    assert saved["user_search_base"] == "ou=People,dc=example,dc=local"
+    assert saved["user_filter"] == "(uid={username})"
+    assert saved["group_search_base"] == "ou=Groups,dc=example,dc=local"
+    assert saved["group_member_attribute"] == "member"
+    assert saved["group_name_attribute"] == "cn"
+    assert saved["enabled"] is True
+
+    # MAVIS table stores %s for mavis_tacplus-ng_ldap.pl compatibility and cleans legacy aliases.
+    mavis_rows = {row.mavis_key: row.mavis_value for row in db.exec(select(Mavis)).all()}
+    assert mavis_rows["LDAP_FILTER"] == "(uid=%s)"
+    assert mavis_rows["LDAP_USER"] == "cn=admin,dc=example,dc=local"
+    assert mavis_rows["LDAP_PASSWD"] == "top-secret-password"
+    assert "LDAP_BINDDN" not in mavis_rows
+    assert "LDAP_BINDPW" not in mavis_rows
+
+    # Subsequent save with blank password keeps saved password.
+    second_payload = {**payload, "bind_password": "", "start_tls": True}
+    with patch.object(config_sync, "sync_tacacs_config", return_value=sync_ok):
+        put2 = client.put(
+            f"{settings.API_V1_STR}/mavises/ldap/config",
+            headers=superuser_token_headers,
+            json=second_payload,
+        )
+    assert put2.status_code == 200
+    assert put2.json()["start_tls"] is True
+    mavis_rows = {row.mavis_key: row.mavis_value for row in db.exec(select(Mavis)).all()}
+    assert mavis_rows["LDAP_PASSWD"] == "top-secret-password"
+    assert mavis_rows["USE_TLS"] == "1"
+
+    get_resp = client.get(
+        f"{settings.API_V1_STR}/mavises/ldap/config",
+        headers=superuser_token_headers,
+    )
+    assert get_resp.status_code == 200
+    assert get_resp.json()["start_tls"] is True
+
+    # Reject invalid combinations (use_ssl + start_tls).
+    bad_resp = client.put(
+        f"{settings.API_V1_STR}/mavises/ldap/config",
+        headers=superuser_token_headers,
+        json={**payload, "use_ssl": True, "start_tls": True},
+    )
+    assert bad_resp.status_code == 422
+
+
+def test_tacacs_ldap_browse_and_test_endpoints(
+    client: TestClient,
+    db: Session,
+    superuser_token_headers: dict[str, str],
+) -> None:
+    _set_mavis(
+        db,
+        {
+            "LDAP_HOSTS": "ldap://192.0.2.20:389",
+            "LDAP_USER": "cn=admin,dc=example,dc=local",
+            "LDAP_PASSWD": "secret",
+            "LDAP_BASE": "dc=example,dc=local",
+            "LDAP_BASE_USER": "ou=People,dc=example,dc=local",
+            "LDAP_FILTER": "(uid=%s)",
+            "LDAP_USER_NAME_ATTR": "uid",
+            "LDAP_BASE_GROUP": "ou=Groups,dc=example,dc=local",
+            "LDAP_FILTER_GROUP": "(objectClass=groupOfNames)",
+            "LDAP_GROUP_MEMBER_ATTR": "member",
+            "LDAP_GROUP_NAME_ATTR": "cn",
+            "LDAP_SKIP_STARTTLS": "1",
+            "LDAP_SYNC_ENABLED": "1",
+        },
+    )
+
+    user_entry = SimpleNamespace(
+        entry_dn="uid=alice,ou=People,dc=example,dc=local",
+        uid=SimpleNamespace(value="alice"),
+        cn=SimpleNamespace(value="Alice"),
+        mail=SimpleNamespace(value="alice@example.local"),
+    )
+    group_entry = SimpleNamespace(
+        entry_dn="cn=e2e-custom-group,ou=Groups,dc=example,dc=local",
+        cn=SimpleNamespace(value="e2e-custom-group"),
+        member=SimpleNamespace(values=["uid=alice,ou=People,dc=example,dc=local"]),
+    )
+
+    mock_conn = MagicMock()
+    mock_conn.open.return_value = None
+    mock_conn.closed = False
+    mock_conn.bind.return_value = True
+    mock_conn.search.return_value = True
+    mock_conn.result = {"result": 0, "description": "success"}
+
+    with (
+        patch.object(tacacs_ldap_sync, "Server"),
+        patch.object(tacacs_ldap_sync, "Connection", return_value=mock_conn),
+    ):
+        test_resp = client.post(
+            f"{settings.API_V1_STR}/mavises/ldap/test",
+            headers=superuser_token_headers,
+        )
+        assert test_resp.status_code == 200
+        assert test_resp.json()["status"] == "success"
+
+        mock_conn.entries = [user_entry]
+        users_resp = client.get(
+            f"{settings.API_V1_STR}/mavises/ldap/users",
+            headers=superuser_token_headers,
+        )
+        assert users_resp.status_code == 200
+        assert users_resp.json()["data"][0]["username"] == "alice"
+
+        mock_conn.entries = [group_entry]
+        groups_resp = client.get(
+            f"{settings.API_V1_STR}/mavises/ldap/groups",
+            headers=superuser_token_headers,
+        )
+        assert groups_resp.status_code == 200
+        assert groups_resp.json()["data"][0]["name"] == "e2e-custom-group"
+        assert groups_resp.json()["data"][0]["member_count"] == 1
+
+
+def test_custom_group_name_attr_and_disabled_sync(db: Session) -> None:
+    _set_mavis(
+        db,
+        {
+            "LDAP_HOSTS": "ldap://192.0.2.20:389",
+            "LDAP_BASE_GROUP": "ou=Groups,dc=example,dc=local",
+            "LDAP_FILTER_GROUP": "(objectClass=group)",
+            "LDAP_GROUP_NAME_ATTR": "samAccountName",
+            "LDAP_SYNC_ENABLED": "0",
+        },
+    )
+    assert tacacs_ldap_sync.has_real_ldap_target(session=db) is False
+
+    mock_conn = MagicMock()
+    mock_conn.open.return_value = None
+    mock_conn.closed = False
+    mock_conn.bind.return_value = True
+    mock_conn.search.return_value = True
+    mock_conn.result = {"result": 0, "description": "success"}
+    mock_conn.extend.standard.paged_search.return_value = iter(
+        [{"type": "searchResEntry", "attributes": {"sAMAccountName": ["e2e-custom-group"]}}]
+    )
+
+    with (
+        patch.object(tacacs_ldap_sync, "Server"),
+        patch.object(tacacs_ldap_sync, "Connection", return_value=mock_conn),
+    ):
+        assert tacacs_ldap_sync.discover_tacacs_ldap_groups(session=db) == [
+            "e2e-custom-group"
+        ]

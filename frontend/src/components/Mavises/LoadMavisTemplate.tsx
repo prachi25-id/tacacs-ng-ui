@@ -54,6 +54,7 @@ const LoadMavisTemplate = () => {
       showSuccessToast(`${entry.mavis_key} added.`)
       queryClient.invalidateQueries({ queryKey: ["mavises"] })
       queryClient.invalidateQueries({ queryKey: ["mavises-all"] })
+      queryClient.invalidateQueries({ queryKey: ["tacacs-ldap-config"] })
     },
     onError: (err: ApiError) => handleError(err),
     onSettled: () => setAddingKey(null),

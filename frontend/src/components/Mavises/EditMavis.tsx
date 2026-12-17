@@ -90,6 +90,7 @@ const EditMavis = ({ mavis }: EditMavisProps) => {
     },
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: ["mavises"] })
+      queryClient.invalidateQueries({ queryKey: ["tacacs-ldap-config"] })
     },
   })
 

@@ -46,6 +46,7 @@ export type LDAPGroup = {
   dn: string
   name: string | null
   member_count: number
+  missing_from_ldap?: boolean
 }
 
 export type LDAPListResponse<T> = {

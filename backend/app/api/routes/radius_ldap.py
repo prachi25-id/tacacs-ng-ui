@@ -442,7 +442,43 @@ def read_radius_ldap_groups(
                 ) if hasattr(entry, config.group_name_attribute) else None,
                 "member_count": len(member_dns),
                 "members": member_results,
+                "missing_from_ldap": False,
             })
+
+        live_dn_keys = {entry.entry_dn.casefold() for entry in connection.entries}
+        if skip == 0 and len(results) < limit:
+            stored_dns = sorted(
+                {
+                    dn
+                    for dn in (
+                        list(
+                            session.exec(
+                                select(RadiusLDAPGroupCheckAttribute.group_dn)
+                            ).all()
+                        )
+                        + list(
+                            session.exec(
+                                select(RadiusLDAPGroupReplyAttribute.group_dn)
+                            ).all()
+                        )
+                    )
+                    if dn and dn.casefold() not in live_dn_keys
+                }
+            )
+            for dn in stored_dns:
+                if len(results) >= limit:
+                    break
+                first_rdn = dn.split(",", 1)[0].strip()
+                parsed_name = (
+                    first_rdn.split("=", 1)[1].strip() if "=" in first_rdn else dn
+                )
+                results.append({
+                    "dn": dn,
+                    "name": parsed_name,
+                    "member_count": 0,
+                    "members": [],
+                    "missing_from_ldap": True,
+                })
 
         return {"data": results, "count": len(results)}
     except LDAPException as exc:
@@ -535,8 +571,6 @@ def read_ldap_group_attributes(
     current_user: SuperUser,
 ):
     config = _ldap_group_config(session)
-    _require_ldap_group(config, group_dn)
-
     checks = session.exec(
         select(RadiusLDAPGroupCheckAttribute).where(
             RadiusLDAPGroupCheckAttribute.group_dn == group_dn
@@ -548,8 +582,19 @@ def read_ldap_group_attributes(
         )
     ).all()
 
+    missing_from_ldap = False
+    try:
+        _require_ldap_group(config, group_dn)
+    except HTTPException as exc:
+        if exc.status_code == 404 and (checks or replies):
+            # Allow inspecting and deleting orphaned attributes for deleted LDAP groups.
+            missing_from_ldap = True
+        else:
+            raise
+
     return {
         "group_dn": group_dn,
+        "missing_from_ldap": missing_from_ldap,
         "check_attributes": [_ldap_group_attribute_public(item) for item in checks],
         "reply_attributes": [_ldap_group_attribute_public(item) for item in replies],
     }

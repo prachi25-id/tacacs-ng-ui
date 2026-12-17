@@ -361,16 +361,18 @@ export function RadiusLdapPanel({
               No LDAP groups returned.
             </Text>
           )}
-          {groupsQuery.data?.data?.map((group) => (
-            <Box key={group.dn} py={1.5} borderBottomWidth="1px">
-              <Text fontWeight="medium" fontSize="xs">
-                {group.name ?? group.dn}
-              </Text>
-              <Text color="fg.muted" fontSize="2xs">
-                {group.member_count} member(s)
-              </Text>
-            </Box>
-          ))}
+          {groupsQuery.data?.data
+            ?.filter((group) => !group.missing_from_ldap)
+            .map((group) => (
+              <Box key={group.dn} py={1.5} borderBottomWidth="1px">
+                <Text fontWeight="medium" fontSize="xs">
+                  {group.name ?? group.dn}
+                </Text>
+                <Text color="fg.muted" fontSize="2xs">
+                  {group.member_count} member(s)
+                </Text>
+              </Box>
+            ))}
         </Box>
       </SimpleGrid>
     </Box>
