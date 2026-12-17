@@ -20,7 +20,7 @@ import uuid
 from typing import Any
 from urllib.parse import urlparse
 
-from ldap3 import ALL, BASE, LEVEL, SUBTREE, Connection, Server
+from ldap3 import BASE, LEVEL, NONE, SUBTREE, Connection, Server
 from ldap3.core.exceptions import LDAPException
 from sqlmodel import Session, select
 
@@ -158,7 +158,12 @@ def _group_search_filter(mavis_settings: dict[str, str]) -> str:
     if raw_filter:
         # Remove user-membership placeholder clauses like (member=%s) for full-group listing.
         cleaned = re.sub(r"\([^()]*%s[^()]*\)", "", raw_filter).strip()
-        if cleaned and cleaned not in {"(&)", "(|)"}:
+        while True:
+            collapsed = re.sub(r"\(\s*[&|]\s*\)", "", cleaned).strip()
+            if collapsed == cleaned:
+                break
+            cleaned = collapsed
+        if cleaned:
             candidate = cleaned if "(cn=" in cleaned.lower() else f"(&{cleaned}(cn=*))"
             if _is_balanced_ldap_filter(candidate):
                 return candidate
@@ -184,6 +189,19 @@ def has_real_ldap_target(*, session: Session) -> bool:
     return any(host.lower() not in _PLACEHOLDER_HOSTS for host, _, _ in hosts)
 
 
+def _starttls_mode(mavis_settings: dict[str, str]) -> str:
+    """Resolve StartTLS policy from MAVIS flags (plain ldap:// skips TLS unless requested)."""
+    skip_flag = mavis_settings.get("LDAP_SKIP_STARTTLS", "").strip()
+    use_tls_flag = (
+        mavis_settings.get("USE_TLS") or mavis_settings.get("LDAP_STARTTLS") or ""
+    ).strip()
+    if skip_flag == "1" or use_tls_flag == "0":
+        return "never"
+    if use_tls_flag == "1" or skip_flag == "0":
+        return "required"
+    return "auto"
+
+
 def discover_tacacs_ldap_groups(*, session: Session) -> list[str]:
     """Return LDAP group CN values using TACACS MAVIS LDAP settings."""
     mavis_settings = _get_mavis_settings(session=session)
@@ -201,7 +219,7 @@ def discover_tacacs_ldap_groups(*, session: Session) -> list[str]:
 
     bind_user = mavis_settings.get("LDAP_USER") or None
     bind_password = mavis_settings.get("LDAP_PASSWD") or None
-    skip_starttls = mavis_settings.get("LDAP_SKIP_STARTTLS", "0").strip() == "1"
+    starttls_mode = _starttls_mode(mavis_settings)
     require_prefix = mavis_settings.get("REQUIRE_TACACS_GROUP_PREFIX", "0").strip() == "1"
     group_prefix = mavis_settings.get("TACACS_GROUP_PREFIX", "").strip()
 
@@ -214,7 +232,7 @@ def discover_tacacs_ldap_groups(*, session: Session) -> list[str]:
                 hostname,
                 port=port,
                 use_ssl=use_ssl,
-                get_info=ALL,
+                get_info=NONE,
                 connect_timeout=5,
             )
             connection = Connection(
@@ -225,15 +243,22 @@ def discover_tacacs_ldap_groups(*, session: Session) -> list[str]:
                 receive_timeout=15,
             )
 
-            if not connection.open():
+            # ldap3 Connection.open() returns None on success and updates connection.closed.
+            if connection.open() is False or getattr(connection, "closed", False) is True:
                 raise LDAPException("LDAP connection could not be opened.")
 
-            if not use_ssl and not skip_starttls:
+            if not use_ssl and starttls_mode == "required":
                 if not connection.start_tls():
                     raise LDAPException("LDAP StartTLS negotiation failed.")
 
             if not connection.bind():
-                raise LDAPException("LDAP bind failed.")
+                bind_code = (connection.result or {}).get("result")
+                if not use_ssl and starttls_mode == "auto" and bind_code == 13:
+                    if not connection.start_tls() or not connection.bind():
+                        retry_code = (connection.result or {}).get("result")
+                        raise LDAPException(f"LDAP bind failed after StartTLS (result={retry_code}).")
+                else:
+                    raise LDAPException(f"LDAP bind failed (result={bind_code}).")
 
             # Verify configured group search base exists before accepting any search result.
             base_ok = connection.search(
@@ -295,9 +320,11 @@ def discover_tacacs_ldap_groups(*, session: Session) -> list[str]:
         except (LDAPException, OSError, ValueError) as exc:
             last_error = exc
             log.warning(
-                "TACACS LDAP group discovery failed against %s:%s.",
+                "TACACS LDAP group discovery failed against %s:%s (%s: %s).",
                 hostname,
                 port,
+                type(exc).__name__,
+                exc,
             )
         finally:
             if connection is not None:

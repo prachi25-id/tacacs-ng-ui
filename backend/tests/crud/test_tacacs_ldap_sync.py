@@ -50,6 +50,12 @@ def test_group_search_filter_handles_mavis_and_ad() -> None:
         == "(&(&(objectClass=groupOfNames))(cn=*))"
     )
     assert (
+        tacacs_ldap_sync._group_search_filter(
+            {"LDAP_FILTER_GROUP": "(&(objectClass=groupOfNames)(|(member=%s)(uniqueMember=%s)))"}
+        )
+        == "(&(&(objectClass=groupOfNames))(cn=*))"
+    )
+    assert (
         tacacs_ldap_sync._group_search_filter({"LDAP_SERVER_TYPE": "AD"})
         == "(&(objectClass=group)(cn=*))"
     )
@@ -83,10 +89,91 @@ def test_discover_rejects_unverified_base_dn(db: Session) -> None:
         },
     )
     mock_conn = MagicMock()
-    mock_conn.open.return_value = True
+    # Real ldap3.Connection.open() returns None and sets closed = False.
+    mock_conn.open.return_value = None
+    mock_conn.closed = False
     mock_conn.bind.return_value = True
     mock_conn.search.return_value = False
     mock_conn.result = {"result": 32, "description": "noSuchObject"}
+
+    with (
+        patch.object(tacacs_ldap_sync, "Server"),
+        patch.object(tacacs_ldap_sync, "Connection", return_value=mock_conn),
+    ):
+        with pytest.raises(tacacs_ldap_sync.TacacsLdapDiscoveryError):
+            tacacs_ldap_sync.discover_tacacs_ldap_groups(session=db)
+
+
+def test_discover_plain_ldap_handles_open_none_and_skips_unrequested_starttls(
+    db: Session,
+) -> None:
+    _set_mavis(
+        db,
+        {
+            "LDAP_HOSTS": "ldap://192.0.2.10:389",
+            "LDAP_BASE_GROUP": "ou=groups,dc=example,dc=local",
+            "LDAP_BINDDN": "cn=admin,dc=example,dc=local",
+            "LDAP_BINDPW": "secret",
+        },
+    )
+    mock_conn = MagicMock()
+    mock_conn.open.return_value = None
+    mock_conn.closed = False
+    mock_conn.bind.return_value = True
+    mock_conn.search.return_value = True
+    mock_conn.result = {"result": 0, "description": "success"}
+    mock_conn.extend.standard.paged_search.return_value = iter(
+        [
+            {"type": "searchResEntry", "attributes": {"cn": ["net-switches-priv15"]}},
+            {"type": "searchResEntry", "attributes": {"cn": "net-switches-priv1"}},
+        ]
+    )
+
+    with (
+        patch.object(tacacs_ldap_sync, "Server"),
+        patch.object(tacacs_ldap_sync, "Connection", return_value=mock_conn),
+    ):
+        groups = tacacs_ldap_sync.discover_tacacs_ldap_groups(session=db)
+
+    assert groups == ["net-switches-priv1", "net-switches-priv15"]
+    mock_conn.start_tls.assert_not_called()
+
+
+def test_discover_requires_starttls_when_explicitly_enabled(db: Session) -> None:
+    _set_mavis(
+        db,
+        {
+            "LDAP_HOSTS": "ldap://192.0.2.10:389",
+            "LDAP_BASE_GROUP": "ou=groups,dc=example,dc=local",
+            "USE_TLS": "1",
+        },
+    )
+    mock_conn = MagicMock()
+    mock_conn.open.return_value = None
+    mock_conn.closed = False
+    mock_conn.start_tls.return_value = False
+
+    with (
+        patch.object(tacacs_ldap_sync, "Server"),
+        patch.object(tacacs_ldap_sync, "Connection", return_value=mock_conn),
+    ):
+        with pytest.raises(tacacs_ldap_sync.TacacsLdapDiscoveryError):
+            tacacs_ldap_sync.discover_tacacs_ldap_groups(session=db)
+
+    mock_conn.start_tls.assert_called_once()
+
+
+def test_discover_fails_when_connection_remains_closed(db: Session) -> None:
+    _set_mavis(
+        db,
+        {
+            "LDAP_HOSTS": "ldap://192.0.2.10:389",
+            "LDAP_BASE_GROUP": "ou=groups,dc=example,dc=local",
+        },
+    )
+    mock_conn = MagicMock()
+    mock_conn.open.return_value = None
+    mock_conn.closed = True
 
     with (
         patch.object(tacacs_ldap_sync, "Server"),
