@@ -29,8 +29,10 @@ export type ProtocolSyncStatus = {
 export type TacacsLdapSyncResult = {
   discovered_count: number
   created_count: number
-  existing_count: number
+  retained_count: number
+  deleted_count: number
   created_groups: string[]
+  deleted_groups: string[]
   config_validation: string
   activation: string
   message: string

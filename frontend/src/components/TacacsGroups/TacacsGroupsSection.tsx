@@ -59,9 +59,9 @@ export function TacacsGroupsSection({
         queryClient.invalidateQueries({ queryKey: ["protocol_sync_status"] }),
       ])
       showSuccessToast(
-        res.created_count > 0
-          ? `Imported ${res.created_count} LDAP group(s) (${res.discovered_count} discovered).`
-          : `All ${res.discovered_count} LDAP group(s) are already synced.`,
+        res.created_count > 0 || res.deleted_count > 0
+          ? `LDAP sync complete: ${res.created_count} added, ${res.retained_count} retained, ${res.deleted_count} removed.`
+          : `All ${res.retained_count} LDAP group(s) are already in sync.`,
       )
     },
     onError: (err) => {

@@ -312,11 +312,13 @@ class TacacsGroupUpdate(TacacsGroupBase):
 # Database model, database table inferred from class name
 class TacacsGroup(TacacsGroupBase, TimestampModel, table=True):
     id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    is_ldap_managed: bool = Field(default=False, nullable=False)
 
 
 # Properties to return via API, id is always required
 class TacacsGroupPublic(TacacsGroupBase):
     id: uuid.UUID
+    is_ldap_managed: bool = False
     created_at: datetime
     updated_at: datetime
 

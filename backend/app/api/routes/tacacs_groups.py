@@ -16,6 +16,7 @@ from app.crud import audit_logs as audit_logs_crud
 from app.crud import config_sync, tacacs_groups
 from app.crud import tacacs_configs as tacacs_configs_crud
 from app.crud.tacacs_ldap_sync import (
+    TacacsLdapConfigValidationError,
     TacacsLdapDiscoveryError,
     sync_tacacs_ldap_groups as sync_tacacs_ldap_groups_crud,
 )
@@ -114,14 +115,38 @@ def sync_tacacs_ldap_groups(
     current_user: SuperUser,
     request: Request,
 ) -> dict[str, Any]:
-    """Import missing LDAP groups without assigning authorization or activating config."""
+    """Reconcile TACACS+ groups with LDAP and apply validated configuration."""
+    ip_address = get_client_ip(request)
+    user_agent = request.headers.get("user-agent")
     try:
-        result = sync_tacacs_ldap_groups_crud(session=session)
+        result = sync_tacacs_ldap_groups_crud(
+            session=session,
+            actor_user_id=current_user.id,
+            actor_email=current_user.email,
+            actor_ip=ip_address,
+            actor_user_agent=user_agent,
+        )
     except TacacsLdapDiscoveryError:
         session.rollback()
         raise HTTPException(
             status_code=502,
             detail="LDAP group discovery failed. Check TACACS LDAP/MAVIS settings and backend logs.",
+        )
+    except TacacsLdapConfigValidationError as exc:
+        session.rollback()
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "message": "Generated TACACS configuration failed validation. No LDAP group changes were saved.",
+                "line": exc.validation.get("line"),
+                "validation_message": exc.validation.get("message"),
+            },
+        )
+    except tacacs_configs_crud.ConfigCheckError:
+        session.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail="The TACACS configuration validator could not run. No LDAP group changes were saved.",
         )
     except Exception:
         session.rollback()
@@ -131,7 +156,8 @@ def sync_tacacs_ldap_groups(
         )
 
     new_names = result["created_groups"]
-    if new_names:
+    deleted_names = result["deleted_groups"]
+    if new_names or deleted_names:
         audit_logs_crud.log_entity_action(
             session=session,
             action="SYNC",
@@ -139,16 +165,22 @@ def sync_tacacs_ldap_groups(
             entity_id=None,
             user_id=current_user.id,
             user_email=current_user.email,
-            ip_address=get_client_ip(request),
-            user_agent=request.headers.get("user-agent"),
+            ip_address=ip_address,
+            user_agent=user_agent,
             new_values=json.dumps(
                 {
                     "source": "LDAP",
                     "created_count": len(new_names),
                     "created_groups": new_names,
+                    "retained_count": result["retained_count"],
+                    "deleted_count": len(deleted_names),
+                    "deleted_groups": deleted_names,
                 }
             ),
-            description=f"Imported {len(new_names)} TACACS groups from LDAP.",
+            description=(
+                f"Synchronized TACACS groups from LDAP "
+                f"(created={len(new_names)}, deleted={len(deleted_names)})."
+            ),
         )
 
     return result

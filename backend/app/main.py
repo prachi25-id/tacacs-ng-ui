@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 _PURGE_INTERVAL_SECONDS = 24 * 60 * 60  # 24 hours
 _ALERT_EVAL_INTERVAL_SECONDS = 5 * 60  # 5 minutes
 _ML_SCORING_INTERVAL_SECONDS = 24 * 60 * 60  # 24 hours
-_LDAP_SYNC_INTERVAL_SECONDS = 5 * 60  # 5 minutes
+_LDAP_SYNC_INTERVAL_SECONDS = 60  # 60 seconds
 
 
 def _seed_ha_config(session: Session) -> None:
@@ -98,11 +98,12 @@ def _run_tacacs_ldap_sync_once() -> None:
         if not has_real_ldap_target(session=session):
             return
         result = sync_tacacs_ldap_groups(session=session)
-        if result["created_count"] > 0:
+        if result["created_count"] > 0 or result["deleted_count"] > 0:
             logger.info(
-                "Scheduled TACACS LDAP group sync imported %d group(s): %s",
+                "Scheduled TACACS LDAP group sync: created=%d retained=%d deleted=%d",
                 result["created_count"],
-                result["created_groups"],
+                result["retained_count"],
+                result["deleted_count"],
             )
 
 
