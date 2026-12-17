@@ -18,10 +18,12 @@ from app.crud import tacacs_configs as tacacs_configs_crud
 from app.crud.tacacs_ldap_sync import (
     TacacsLdapConfigValidationError,
     TacacsLdapDiscoveryError,
+    delete_group_authorization_rules,
     sync_tacacs_ldap_groups as sync_tacacs_ldap_groups_crud,
 )
 from app.models import (
     Message,
+    RulesetScript,
     TacacsGroup,
     TacacsGroupCreate,
     TacacsGroupPublic,
@@ -227,10 +229,21 @@ def update_tacacs_group(
             detail="The group with this id does not exist in the system",
         )
 
+    old_name = db_tacacs_group.group_name
     old_values = db_tacacs_group.model_dump_json(exclude=_SENSITIVE)
     db_tacacs_group = tacacs_groups.update_tacacs_group(
         session=session, db_tacacs_group=db_tacacs_group, group_in=group_in
     )
+    if db_tacacs_group.group_name != old_name:
+        for script in session.exec(
+            select(RulesetScript).where(
+                RulesetScript.key == "group",
+                RulesetScript.value == old_name,
+            )
+        ).all():
+            script.value = db_tacacs_group.group_name
+            session.add(script)
+        session.commit()
     audit_logs_crud.log_entity_action(
         session=session,
         action="UPDATE",
@@ -264,6 +277,7 @@ def delete_tacacs_group(
     if not tacacs_group:
         raise HTTPException(status_code=404, detail="Group not found")
     old_values = tacacs_group.model_dump_json(exclude=_SENSITIVE)
+    delete_group_authorization_rules(session=session, group_name=tacacs_group.group_name)
     session.delete(tacacs_group)
     session.commit()
     audit_logs_crud.log_entity_action(

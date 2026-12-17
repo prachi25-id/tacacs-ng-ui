@@ -800,3 +800,45 @@ def test_custom_group_name_attr_and_disabled_sync(db: Session) -> None:
         assert tacacs_ldap_sync.discover_tacacs_ldap_groups(session=db) == [
             "e2e-custom-group"
         ]
+
+
+def test_manual_delete_group_endpoint_cleans_authorization_rules(
+    client: TestClient,
+    db: Session,
+    superuser_token_headers: dict[str, str],
+) -> None:
+    _cleanup_groups(db, ["manual-keep-rule"])
+    ruleset = db.exec(
+        select(Ruleset).where(Ruleset.name == "ldap-sync-test-ruleset")
+    ).first()
+    if ruleset is None:
+        ruleset = Ruleset(name="ldap-sync-test-ruleset", enabled="yes", action="deny")
+        db.add(ruleset)
+        db.flush()
+
+    grp = TacacsGroup(group_name="manual-keep-rule", generate_config=True)
+    db.add(grp)
+    db.flush()
+    script = RulesetScript(
+        condition="if",
+        key="group",
+        value="manual-keep-rule",
+        action="permit",
+        ruleset_id=ruleset.id,
+    )
+    db.add(script)
+    db.commit()
+
+    sync_ok = config_sync.SyncResult(
+        success=True,
+        protocol="tacacs",
+        status="in_sync",
+        message="Synchronized",
+    )
+    with patch.object(config_sync, "sync_tacacs_config", return_value=sync_ok):
+        resp = client.delete(
+            f"{settings.API_V1_STR}/tacacs_groups/{grp.id}",
+            headers=superuser_token_headers,
+        )
+    assert resp.status_code == 200
+    assert db.get(RulesetScript, script.id) is None

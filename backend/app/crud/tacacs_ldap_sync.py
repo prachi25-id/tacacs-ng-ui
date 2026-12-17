@@ -761,7 +761,7 @@ def discover_tacacs_ldap_groups(*, session: Session) -> list[str]:
     ) from last_error
 
 
-def _delete_group_authorization_rules(*, session: Session, group_name: str) -> int:
+def delete_group_authorization_rules(*, session: Session, group_name: str) -> int:
     """Remove RulesetScript entries matching a deleted group (cascades RulesetScriptSet)."""
     scripts = session.exec(
         select(RulesetScript).where(
@@ -772,6 +772,9 @@ def _delete_group_authorization_rules(*, session: Session, group_name: str) -> i
     for script in scripts:
         session.delete(script)
     return len(scripts)
+
+
+_delete_group_authorization_rules = delete_group_authorization_rules
 
 
 def sync_tacacs_ldap_groups(
