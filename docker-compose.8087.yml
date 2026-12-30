@@ -1,6 +1,6 @@
 services:
   db:
-    image: postgres:18
+    image: postgres:19
     restart: unless-stopped
     env_file:
       - .env.8087
